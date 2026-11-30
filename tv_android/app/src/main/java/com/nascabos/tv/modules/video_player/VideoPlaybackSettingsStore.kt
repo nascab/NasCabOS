@@ -1,12 +1,22 @@
 package com.nascabos.tv.modules.video_player
 
 import android.content.Context
+import android.os.Build
 import com.nascabos.tv.R
 
 object VideoPlaybackSettingsStore {
     const val PREFS_NAME = "video_playback_settings"
     const val KEY_DEFAULT_QUALITY = "default_quality"
+    const val KEY_DEFAULT_DECODER = "default_decoder"
     const val QUALITY_ORIGINAL = "original"
+    const val DECODER_SYSTEM = "system"
+    const val DECODER_VLC = "vlc"
+
+    val DECODER_OPTIONS: List<String> =
+        listOf(
+            DECODER_SYSTEM,
+            DECODER_VLC,
+        )
 
     val QUALITY_OPTIONS: List<String> =
         listOf(
@@ -46,6 +56,36 @@ object VideoPlaybackSettingsStore {
             context.getString(R.string.player_quality_original)
         } else {
             quality.replace('_', ' ').uppercase()
+        }
+    }
+
+    /** 系统默认值：Android 11 及以上用系统解码，其余用 VLC。 */
+    fun deviceDefaultDecoder(): String {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) DECODER_SYSTEM else DECODER_VLC
+    }
+
+    fun getDefaultDecoder(context: Context): String {
+        val saved =
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getString(KEY_DEFAULT_DECODER, null)
+                ?.trim()
+                .orEmpty()
+        return saved.takeIf { it in DECODER_OPTIONS } ?: deviceDefaultDecoder()
+    }
+
+    fun setDefaultDecoder(context: Context, decoder: String) {
+        val d = decoder.trim().takeIf { it in DECODER_OPTIONS } ?: return
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_DEFAULT_DECODER, d)
+            .apply()
+    }
+
+    fun decoderLabel(context: Context, decoder: String): String {
+        return if (decoder == DECODER_VLC) {
+            context.getString(R.string.player_decoder_vlc)
+        } else {
+            context.getString(R.string.player_decoder_system)
         }
     }
 }

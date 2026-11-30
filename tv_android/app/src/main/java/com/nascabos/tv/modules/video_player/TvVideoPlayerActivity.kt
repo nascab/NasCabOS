@@ -35,7 +35,6 @@ import androidx.media3.common.Tracks
 import androidx.media3.common.text.Cue
 import androidx.media3.common.text.CueGroup
 import androidx.media3.datasource.DefaultDataSource
-import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -124,6 +123,8 @@ class TvVideoPlayerActivity : AppCompatActivity() {
     private var clientSubtitleCacheKey: String = ""
     private var clientSubtitleLoading: Boolean = false
     private var decoderPreference: String = DECODER_PREF_VLC
+    /** “视频播放设置”中选择的默认解码器，自动策略只在其基础上做兼容回退。 */
+    private var selectedDecoderPreference: String = DECODER_PREF_VLC
     /** 用户在本条视频上手动切换过解码器时，不再被自动策略覆盖。 */
     private var decoderManuallyOverridden: Boolean = false
 
@@ -399,16 +400,21 @@ class TvVideoPlayerActivity : AppCompatActivity() {
     private fun applyAutoDecoderForSource() {
         if (decoderManuallyOverridden) return
         val hwSupported = DolbyVisionHardwareUtil.isHardwareSupported(this)
+        // 默认优先使用“视频播放设置”里选择的解码器；仅当系统解码器无法硬解 Dolby Vision 时退回 VLC（配合转码）。
         val targetDecoder =
-            when {
-                !isDolbyVisionSource -> DECODER_PREF_VLC
-                hwSupported -> DECODER_PREF_SYSTEM
-                else -> DECODER_PREF_VLC
+            if (selectedDecoderPreference == DECODER_PREF_SYSTEM &&
+                isDolbyVisionSource &&
+                !hwSupported
+            ) {
+                DECODER_PREF_VLC
+            } else {
+                selectedDecoderPreference
             }
         if (decoderPreference != targetDecoder) {
             android.util.Log.d(
                 "TvVideoPlayer",
-                "auto decoder: isDolbyVision=$isDolbyVisionSource hwDv=$hwSupported -> $targetDecoder",
+                "auto decoder: selected=$selectedDecoderPreference isDolbyVision=$isDolbyVisionSource " +
+                    "hwDv=$hwSupported -> $targetDecoder",
             )
             decoderPreference = targetDecoder
         }
@@ -616,23 +622,12 @@ class TvVideoPlayerActivity : AppCompatActivity() {
     }
 
     private fun buildMediaSourceFactory(): DefaultMediaSourceFactory {
-        val httpFactory =
-            DefaultHttpDataSource.Factory()
-                .setConnectTimeoutMs(30_000)
-                .setReadTimeoutMs(60_000)
-                .setAllowCrossProtocolRedirects(true)
-        val token = ApiController.accessToken.trim()
-        if (token.isNotEmpty()) {
-            httpFactory.setDefaultRequestProperties(
-                mapOf(
-                    "Authorization" to "Bearer $token",
-                ),
-            )
-        }
+        // 自定义数据源在每个请求时读取最新 token（并在 401 时续期重试一次），
+        // 不再在播放器初始化时把 token 捕获一次。
         val dataSourceFactory =
             DefaultDataSource.Factory(
                 this,
-                httpFactory,
+                TvPlayerHttpDataSourceFactory(),
             )
         return DefaultMediaSourceFactory(dataSourceFactory)
     }
@@ -807,7 +802,7 @@ class TvVideoPlayerActivity : AppCompatActivity() {
         }
     }
 
-    private fun playCurrent(startSeconds: Int) {
+    private suspend fun playCurrent(startSeconds: Int) {
         pendingDelayedStopAndPlay?.let { mainHandler.removeCallbacks(it) }
         pendingDelayedStopAndPlay = null
 
@@ -817,6 +812,11 @@ class TvVideoPlayerActivity : AppCompatActivity() {
         val internalPath = item.internalPath
         applyPlaybackStrategy(path, internalPath)
         val forceTranscode = shouldForceTranscodeForSource(path, internalPath)
+        // 播放前确保 accessToken 有效：必要时先走一次续期，避免 URL/请求头里带过期 token。
+        // 刷新失败不阻断播放，后续 401 由数据源再续期重试一次。
+        if (!ApiController.ensureAccessTokenValid()) {
+            android.util.Log.w("TvVideoPlayer", "accessToken not ready before playback, rely on 401 retry")
+        }
         android.util.Log.d(
             "TvVideoPlayer",
             "playCurrent: isDolbyVision=$isDolbyVisionSource " +
@@ -2059,10 +2059,8 @@ class TvVideoPlayerActivity : AppCompatActivity() {
         currentSubtitleTextSizeSp =
             SUBTITLE_TEXT_SIZE_OPTIONS_SP.firstOrNull { it == saved }
                 ?: DEFAULT_SUBTITLE_TEXT_SIZE_SP
-        decoderPreference =
-            prefs.getString(KEY_DECODER_PREFERENCE, DECODER_PREF_VLC)
-                ?.takeIf { it in DECODER_OPTIONS }
-                ?: DECODER_PREF_VLC
+        selectedDecoderPreference = VideoPlaybackSettingsStore.getDefaultDecoder(this)
+        decoderPreference = selectedDecoderPreference
         currentQuality = VideoPlaybackSettingsStore.getDefaultQuality(this)
     }
 
@@ -2070,7 +2068,6 @@ class TvVideoPlayerActivity : AppCompatActivity() {
         getSharedPreferences(PREFS_PLAYER_UI, Context.MODE_PRIVATE)
             .edit()
             .putFloat(KEY_SUBTITLE_TEXT_SIZE_SP, currentSubtitleTextSizeSp)
-            .putString(KEY_DECODER_PREFERENCE, decoderPreference)
             .apply()
     }
 
@@ -2253,7 +2250,7 @@ class TvVideoPlayerActivity : AppCompatActivity() {
         val added = runCatching { mp.addSlave(IMedia.Slave.Type.Subtitle, Uri.parse(subUrl), true) }.getOrDefault(false)
         if (!added) {
             val keep = currentPositionSeconds()
-            playCurrent(startSeconds = keep)
+            lifecycleScope.launch { playCurrent(startSeconds = keep) }
             return
         }
         applySelectVlcExternalSidecarSpuTrack()
@@ -2649,7 +2646,7 @@ class TvVideoPlayerActivity : AppCompatActivity() {
                                 "restart playback at current position as fallback (external=$external, target=$targetId)",
                         )
                         val keep = currentPositionSeconds()
-                        playCurrent(startSeconds = keep)
+                        lifecycleScope.launch { playCurrent(startSeconds = keep) }
                     }
                 }
             vlcSpuRetryRunnables.add(runnable)
@@ -3185,12 +3182,11 @@ class TvVideoPlayerActivity : AppCompatActivity() {
         private const val MAX_SEEK_RECOVERY_ATTEMPTS = 2
         private const val PREFS_PLAYER_UI = "video_player_ui_prefs"
         private const val KEY_SUBTITLE_TEXT_SIZE_SP = "subtitle_text_size_sp"
-        private const val KEY_DECODER_PREFERENCE = "decoder_preference"
         private const val DEFAULT_SUBTITLE_TEXT_SIZE_SP = 22f
 
         private const val QUALITY_ORIGINAL = "original"
-        private const val DECODER_PREF_SYSTEM = "system"
-        private const val DECODER_PREF_VLC = "vlc"
+        private const val DECODER_PREF_SYSTEM = VideoPlaybackSettingsStore.DECODER_SYSTEM
+        private const val DECODER_PREF_VLC = VideoPlaybackSettingsStore.DECODER_VLC
         private val FORCE_TRANSCODE_EXTENSIONS =
             setOf(
                 "m2ts",

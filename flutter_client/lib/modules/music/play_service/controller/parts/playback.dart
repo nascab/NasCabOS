@@ -530,6 +530,13 @@ extension MusicPlayServicePlayback on MusicPlayServiceController {
 
       final item = playlist[safeIndex];
 
+      // 后台播放时定时刷新可能被系统挂起，打开曲目前主动检查一次：
+      // token 临近过期先续期，避免本次构建的播放 URL 很快失效。
+      if (ApiController.instance.isTokenExpiringSoon) {
+        await ApiController.instance.refreshAuthToken();
+        if (isClosed || token != _rebuildToken) return;
+      }
+
       String resolveExt(MusicListItem item) {
         final e = item.ext.trim();
         if (e.isNotEmpty) return e;

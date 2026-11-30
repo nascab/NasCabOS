@@ -393,6 +393,57 @@ object ApiController {
             }
     }
 
+    /**
+     * 播放前确保 accessToken 可用：本地可判断已过期/即将过期时先续期一次。
+     * 返回 true 表示 token 非空且（可判断时）仍有效，或续期成功。
+     */
+    suspend fun ensureAccessTokenValid(minValidSeconds: Long = 60L): Boolean {
+        val token = state.accessToken.trim()
+        if (token.isEmpty()) return false
+        val exp = accessTokenExpirySeconds(token) ?: return true
+        if (exp - System.currentTimeMillis() / 1000L > minValidSeconds) return true
+        if (!hasRefreshToken()) return false
+        return jwtRefreshMutex.withLock {
+            val current = state.accessToken.trim()
+            val currentExp = accessTokenExpirySeconds(current)
+            val now = System.currentTimeMillis() / 1000L
+            if (current.isNotEmpty() && currentExp != null && currentExp - now > minValidSeconds) {
+                return@withLock true
+            }
+            refreshJwtUnsafe()
+        }
+    }
+
+    /**
+     * 播放器数据源收到 401 时调用：仅当当前 token 仍是这次请求使用的旧 token 时才续期，
+     * 避免并发请求重复轮换 token 互相使旧。
+     */
+    suspend fun refreshAccessTokenForPlayer(staleAccessToken: String): Boolean {
+        if (!hasRefreshToken()) return false
+        return jwtRefreshMutex.withLock {
+            val current = state.accessToken.trim()
+            if (current.isEmpty()) return@withLock false
+            if (current != staleAccessToken.trim()) return@withLock true
+            refreshJwtUnsafe()
+        }
+    }
+
+    /** 优先用登录/刷新返回的过期时间；缺失时从 JWT payload 的 exp 解析。 */
+    private fun accessTokenExpirySeconds(token: String): Long? {
+        val fromState = state.accessTokenExpiresAtEpochSec
+        if (fromState != null && fromState > 0L) return fromState
+        val payload = token.split('.').getOrNull(1)?.takeIf { it.isNotEmpty() } ?: return null
+        return runCatching {
+            val bytes =
+                android.util.Base64.decode(
+                    payload,
+                    android.util.Base64.URL_SAFE or android.util.Base64.NO_PADDING or android.util.Base64.NO_WRAP,
+                )
+            val map = gson.fromJson(String(bytes, Charsets.UTF_8), Map::class.java) as? Map<*, *>
+            (map?.get("exp") as? Number)?.toLong()
+        }.getOrNull()
+    }
+
     private fun notifyJwtSessionExpiredOnce() {
         if (!sessionExpiredNotified.compareAndSet(false, true)) return
         val cb = onJwtSessionExpired ?: return
