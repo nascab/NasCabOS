@@ -282,6 +282,8 @@
     <string name="home_video_playback_settings">Video-Wiedergabeeinstellungen</string>
     <string name="video_playback_default_quality">Standard-Wiedergabequalität</string>
     <string name="video_playback_default_quality_desc">Standardqualität bei der Videowiedergabe. Auflösungen außer Original nutzen Transcodierung und können bei begrenzter Netzwerkbandbreite helfen.</string>
+    <string name="video_playback_default_decoder">Standard-Decoder</string>
+    <string name="video_playback_default_decoder_desc">Decoder, der beim Öffnen des Players standardmäßig verwendet wird. Unter Android 11 und höher wird der System-Decoder empfohlen, bei älteren Versionen VLC.</string>
     <string name="feature_placeholder_video">Diese Funktion wird entwickelt</string>
     <string name="feature_placeholder_photos">Diese Funktion wird entwickelt</string>
     <string name="feature_placeholder_music">Diese Funktion wird entwickelt</string>

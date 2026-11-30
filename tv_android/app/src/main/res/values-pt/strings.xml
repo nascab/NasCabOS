@@ -282,6 +282,8 @@
     <string name="home_video_playback_settings">Configurações de reprodução de vídeo</string>
     <string name="video_playback_default_quality">Qualidade de reprodução padrão</string>
     <string name="video_playback_default_quality_desc">Qualidade padrão ao reproduzir vídeos. Resoluções diferentes do original usam transcodificação e podem reduzir o uso de banda em redes limitadas.</string>
+    <string name="video_playback_default_decoder">Decodificador padrão</string>
+    <string name="video_playback_default_decoder_desc">Decodificador usado por padrão ao entrar no player. O decodificador do sistema é recomendado no Android 11 e superior, e o VLC em versões anteriores.</string>
     <string name="feature_placeholder_video">Esta funcionalidade está em desenvolvimento</string>
     <string name="feature_placeholder_photos">Esta funcionalidade está em desenvolvimento</string>
     <string name="feature_placeholder_music">Esta funcionalidade está em desenvolvimento</string>

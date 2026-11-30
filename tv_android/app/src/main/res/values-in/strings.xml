@@ -282,6 +282,8 @@
     <string name="home_video_playback_settings">Pengaturan pemutaran video</string>
     <string name="video_playback_default_quality">Kualitas pemutaran default</string>
     <string name="video_playback_default_quality_desc">Kualitas default saat memutar video. Resolusi selain asli menggunakan transkode dan dapat mengurangi bandwidth pada jaringan terbatas.</string>
+    <string name="video_playback_default_decoder">Decoder default</string>
+    <string name="video_playback_default_decoder_desc">Decoder yang digunakan secara default saat masuk ke pemutar. Disarankan decoder sistem pada Android 11 ke atas, VLC pada versi lebih lama.</string>
     <string name="feature_placeholder_video">Fitur ini sedang dikembangkan</string>
     <string name="feature_placeholder_photos">Fitur ini sedang dikembangkan</string>
     <string name="feature_placeholder_music">Fitur ini sedang dikembangkan</string>

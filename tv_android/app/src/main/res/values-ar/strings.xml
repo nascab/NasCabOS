@@ -282,6 +282,8 @@
     <string name="home_video_playback_settings">إعدادات تشغيل الفيديو</string>
     <string name="video_playback_default_quality">جودة التشغيل الافتراضية</string>
     <string name="video_playback_default_quality_desc">الجودة الافتراضية عند تشغيل الفيديو. الدقات غير الأصلية تستخدم إعادة الترميز ويمكنها تقليل استهلاك النطاق الترددي على الشبكات المحدودة.</string>
+    <string name="video_playback_default_decoder">وحدة فك الترميز الافتراضية</string>
+    <string name="video_playback_default_decoder_desc">وحدة فك الترميز المستخدمة افتراضيًا عند الدخول إلى المشغل. يُوصى بمشغل النظام في Android 11 والإصدارات الأحدث، وVLC في الإصدارات الأقدم.</string>
     <string name="feature_placeholder_video">هذه الميزة قيد التطوير</string>
     <string name="feature_placeholder_photos">هذه الميزة قيد التطوير</string>
     <string name="feature_placeholder_music">هذه الميزة قيد التطوير</string>

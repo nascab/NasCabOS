@@ -282,6 +282,8 @@
     <string name="home_video_playback_settings">การตั้งค่าการเล่นวิดีโอ</string>
     <string name="video_playback_default_quality">คุณภาพการเล่นเริ่มต้น</string>
     <string name="video_playback_default_quality_desc">คุณภาพเริ่มต้นเมื่อเล่นวิดีโอ ความละเอียดอื่นนอกจากต้นฉบับใช้การแปลงรหัสและช่วยลดแบนด์วิดท์เมื่อเครือข่ายจำกัด</string>
+    <string name="video_playback_default_decoder">ตัวถอดรหัสเริ่มต้น</string>
+    <string name="video_playback_default_decoder_desc">ตัวถอดรหัสที่ใช้โดยค่าเริ่มต้นเมื่อเข้าสู่เครื่องเล่น แนะนำให้ใช้ตัวถอดรหัสของระบบบน Android 11 ขึ้นไป และ VLC บนเวอร์ชันที่เก่ากว่า</string>
     <string name="feature_placeholder_video">คุณสมบัตินี้กำลังพัฒนา</string>
     <string name="feature_placeholder_photos">คุณสมบัตินี้กำลังพัฒนา</string>
     <string name="feature_placeholder_music">คุณสมบัตินี้กำลังพัฒนา</string>

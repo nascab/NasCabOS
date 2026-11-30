@@ -282,6 +282,8 @@
     <string name="home_video_playback_settings">動画再生設定</string>
     <string name="video_playback_default_quality">デフォルト再生画質</string>
     <string name="video_playback_default_quality_desc">動画再生時にデフォルトで使用する画質です。オリジナル以外の解像度はトランスコードを使用し、ネットワーク帯域が限られる場合に帯域を抑えられます。</string>
+    <string name="video_playback_default_decoder">デフォルトデコーダー</string>
+    <string name="video_playback_default_decoder_desc">プレーヤーに入るときに既定で使用するデコーダーです。Android 11 以降ではシステムデコーダー、それより前のバージョンでは VLC を推奨します。</string>
     <string name="feature_placeholder_video">この機能は開発中です</string>
     <string name="feature_placeholder_photos">この機能は開発中です</string>
     <string name="feature_placeholder_music">この機能は開発中です</string>

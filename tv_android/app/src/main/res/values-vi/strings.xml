@@ -282,6 +282,8 @@
     <string name="home_video_playback_settings">Cài đặt phát video</string>
     <string name="video_playback_default_quality">Chất lượng phát mặc định</string>
     <string name="video_playback_default_quality_desc">Chất lượng mặc định khi phát video. Các độ phân giải khác bản gốc dùng chuyển mã và có thể giảm băng thông khi mạng hạn chế.</string>
+    <string name="video_playback_default_decoder">Bộ giải mã mặc định</string>
+    <string name="video_playback_default_decoder_desc">Bộ giải mã được dùng mặc định khi vào trình phát. Khuyến nghị dùng bộ giải mã hệ thống trên Android 11 trở lên, VLC trên các phiên bản cũ hơn.</string>
     <string name="feature_placeholder_video">Tính năng này đang được phát triển</string>
     <string name="feature_placeholder_photos">Tính năng này đang được phát triển</string>
     <string name="feature_placeholder_music">Tính năng này đang được phát triển</string>
