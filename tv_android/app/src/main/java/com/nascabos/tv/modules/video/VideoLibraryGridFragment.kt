@@ -9,6 +9,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.ImageView
+import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
 import androidx.fragment.app.viewModels
@@ -150,20 +151,52 @@ class VideoLibraryGridFragment : VerticalGridSupportFragment() {
                         isFocusable = false
                         isFocusableInTouchMode = false
                     }
-                val emptyIcon =
+
+                val emptyContent =
+                    LinearLayout(requireContext()).apply {
+                        orientation = LinearLayout.VERTICAL
+                        gravity = Gravity.CENTER
+                        isClickable = false
+                        isFocusable = false
+                        isFocusableInTouchMode = false
+                    }
+
+                val emptyImage =
                     ImageView(requireContext()).apply {
-                        setImageResource(R.drawable.ic_video)
-                        setColorFilter(0x66FFFFFF.toInt())
+                        setImageResource(R.drawable.no_data)
                         scaleType = ImageView.ScaleType.FIT_CENTER
                     }
-                val emptyIconLp =
-                    FrameLayout.LayoutParams(
-                        dpToPx(88f),
-                        dpToPx(88f),
-                    ).apply {
-                        gravity = Gravity.CENTER
+                emptyContent.addView(
+                    emptyImage,
+                    LinearLayout.LayoutParams(
+                        dpToPx(220f),
+                        dpToPx(140f),
+                    ),
+                )
+
+                val emptyText =
+                    TextView(requireContext()).apply {
+                        text = getString(R.string.common_no_data)
+                        setTextColor(0x99FFFFFF.toInt())
+                        textSize = 16f
+                        isFocusable = false
+                        isFocusableInTouchMode = false
                     }
-                empty.addView(emptyIcon, emptyIconLp)
+                emptyContent.addView(
+                    emptyText,
+                    LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                    ).apply { topMargin = dpToPx(14f) },
+                )
+
+                empty.addView(
+                    emptyContent,
+                    FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.WRAP_CONTENT,
+                        FrameLayout.LayoutParams.WRAP_CONTENT,
+                    ).apply { gravity = Gravity.CENTER },
+                )
 
                 val emptyLp =
                     FrameLayout.LayoutParams(
