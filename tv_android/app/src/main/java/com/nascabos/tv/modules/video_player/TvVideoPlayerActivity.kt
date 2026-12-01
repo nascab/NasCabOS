@@ -120,6 +120,8 @@ class TvVideoPlayerActivity : AppCompatActivity() {
     private var currentSubtitleLabel: String = ""
     private var currentSubtitleTextSizeSp: Float = DEFAULT_SUBTITLE_TEXT_SIZE_SP
     private var clientSubtitleCues: List<TvSubtitleCue> = emptyList()
+    /** 系统解码外挂字幕：按路径缓存已按正确编码解码的原始文本，避免重复下载。 */
+    private val externalSubtitleTextCache = HashMap<String, String>()
     private var clientSubtitleCacheKey: String = ""
     private var clientSubtitleLoading: Boolean = false
     private var decoderPreference: String = DECODER_PREF_VLC
@@ -638,11 +640,15 @@ class TvVideoPlayerActivity : AppCompatActivity() {
     }
 
     private fun configureSubtitleView() {
-        val bottomMarginPx = resources.getDimension(R.dimen.player_subtitle_bottom_margin)
-        val screenH = resources.displayMetrics.heightPixels.toFloat().coerceAtLeast(1f)
-        val bottomPaddingFraction = (bottomMarginPx / screenH).coerceIn(0.02f, 0.12f)
+        val bottomPaddingFraction = subtitleBottomPaddingFraction()
         playerView.subtitleView?.let { applyExoSubtitleViewStyle(it, bottomPaddingFraction) }
         applyVlcClientSubtitleViewStyle(bottomPaddingFraction)
+    }
+
+    private fun subtitleBottomPaddingFraction(): Float {
+        val bottomMarginPx = resources.getDimension(R.dimen.player_subtitle_bottom_margin)
+        val screenH = resources.displayMetrics.heightPixels.toFloat().coerceAtLeast(1f)
+        return (bottomMarginPx / screenH).coerceIn(0.02f, 0.12f)
     }
 
     private fun applyExoSubtitleViewStyle(
@@ -689,10 +695,10 @@ class TvVideoPlayerActivity : AppCompatActivity() {
         clientSubtitleView.setBottomPaddingFraction(bottomPaddingFraction)
     }
 
-    /** Exo 走 PlayerView 内嵌 SubtitleView；VLC 转码文本字幕走独立 SubtitleView。 */
+    /** 字幕覆盖层统一走独立 SubtitleView（层级最高，避免被 PlayerView 内部 Cue 刷新清掉）。 */
     private fun subtitleRenderView(): SubtitleView? {
         if (!useClientSubtitleOverlay()) return null
-        return if (isUsingVlcBackend()) clientSubtitleView else playerView.subtitleView
+        return clientSubtitleView
     }
 
     private fun buildClientSubtitleCue(text: String): Cue {
@@ -916,6 +922,10 @@ class TvVideoPlayerActivity : AppCompatActivity() {
             }
         mp.setMediaItem(mediaItem, mediaStartPositionMs)
         mp.prepare()
+        if (useClientSubtitleOverlay()) {
+            // 覆盖层渲染时关闭 Exo 原生文本轨，避免内嵌字幕自动选轨导致重复/串字幕
+            disableExoTextTracks()
+        }
         applyPlaybackSpeed()
         mp.play()
     }
@@ -1398,6 +1408,9 @@ class TvVideoPlayerActivity : AppCompatActivity() {
     }
 
     private fun selectedExternalSubtitleConfig(): Pair<String, MediaItem.SubtitleConfiguration>? {
+        // 原画系统解码的外挂文本字幕改走客户端覆盖层，不再挂 SubtitleConfiguration，
+        // 这样切换字幕不需要替换 MediaItem 重新加载整片。
+        if (useClientSubtitleOverlay()) return null
         if (currentQuality != QUALITY_ORIGINAL) return null
         val selected = subtitleTracks.firstOrNull { it.label == currentSubtitleLabel && it.isExternal } ?: return null
         val ext = selected.externalPath?.trim().orEmpty()
@@ -1476,14 +1489,19 @@ class TvVideoPlayerActivity : AppCompatActivity() {
             val mp = vlcPlayer ?: return
             mp.time = seconds.toLong() * 1000L
             mp.play()
+            // 已经在播且 seek 命中缓存时 VLC 不会再发 Playing/Buffering 事件，
+            // 这里直接按当前播放状态决定是否显示 loading，避免转圈一直不消失。
+            loading.visibility = if (mp.isPlaying) View.GONE else View.VISIBLE
         } else {
             val mp = player ?: return
             mp.seekTo(seconds.toLong() * 1000L)
             mp.playWhenReady = true
             mp.play()
             scheduleSystemSeekResumeCheck(seconds)
+            // READY 状态下的 seek（数据已缓存）不会触发状态变化回调，
+            // 若不在这里收掉 loading，会出现"画面已经播放、转圈还在"的情况。
+            loading.visibility = if (mp.playbackState == Player.STATE_READY) View.GONE else View.VISIBLE
         }
-        loading.visibility = View.VISIBLE
         if (shouldUseSeekRecovery()) {
             scheduleBufferingRecoveryCheck()
         }
@@ -2227,6 +2245,12 @@ class TvVideoPlayerActivity : AppCompatActivity() {
         }
         val selected = subtitleTracks.indexOfFirst { it.label == currentSubtitleLabel }
         if (selected < 0) return
+        if (useClientSubtitleOverlay()) {
+            // 外挂文本字幕在系统解码原画下走客户端覆盖层：只刷新字幕文本，不重建媒体源
+            disableExoTextTracks()
+            loadClientSubtitleIfNeeded(force = true)
+            return
+        }
         val t = subtitleTracks[selected]
         if (t.isExternal) {
             val ext = t.externalPath?.trim().orEmpty()
@@ -2565,8 +2589,20 @@ class TvVideoPlayerActivity : AppCompatActivity() {
     /**
      * 原画非 remux：侧挂字幕与主片合并后，需显式启用 TEXT 并选中轨道；否则常出现「URL 已带上字幕但画面无字」。
      */
+    private fun disableExoTextTracks() {
+        val selector = trackSelector ?: return
+        selector.setParameters(
+            selector.parameters
+                .buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                .build(),
+        )
+    }
+
     private fun maybeSelectExternalSidecarTextTrack() {
         if (currentQuality != QUALITY_ORIGINAL || isUsingVlcBackend()) return
+        if (useClientSubtitleOverlay()) return
         val noSubtitleLabel = getString(R.string.player_no_subtitle)
         if (currentSubtitleLabel == noSubtitleLabel) return
         val sel = subtitleTracks.firstOrNull { it.label == currentSubtitleLabel } ?: return
@@ -2905,12 +2941,19 @@ class TvVideoPlayerActivity : AppCompatActivity() {
         TvVideoPlayerApiService.stopTranscodingAsync(id)
     }
 
-    /** 转码文本字幕：subtitle-vtt + SubtitleView；原画/位图仍走原生 sidecar 或转码烧录。 */
+    /** 文本字幕走客户端覆盖层：转码文本字幕，以及原画系统解码的外挂文本字幕（避免切换字幕重载整片）。 */
     private fun useClientSubtitleOverlay(): Boolean {
         val noSubtitleLabel = getString(R.string.player_no_subtitle)
         if (currentSubtitleLabel.isEmpty() || currentSubtitleLabel == noSubtitleLabel) return false
-        if (currentQuality == QUALITY_ORIGINAL) return false
-        return !subtitleLabelNeedsTranscodeBurn(currentSubtitleLabel)
+        if (subtitleLabelNeedsTranscodeBurn(currentSubtitleLabel)) return false
+        if (currentQuality == QUALITY_ORIGINAL) {
+            // 原画系统解码：外挂文本字幕不支持热替换，走覆盖层渲染；
+            // VLC 原画继续用原生 sidecar，切换时只切 SPU 轨，不会重载。
+            if (isUsingVlcBackend()) return false
+            val track = subtitleTracks.firstOrNull { it.label == currentSubtitleLabel } ?: return false
+            return track.isExternal
+        }
+        return true
     }
 
     private fun subtitleLabelNeedsTranscodeBurn(label: String): Boolean {
@@ -2952,11 +2995,10 @@ class TvVideoPlayerActivity : AppCompatActivity() {
             return
         }
         renderView.setCues(listOf(buildClientSubtitleCue(text)))
-        if (isUsingVlcBackend()) {
-            clientSubtitleView.visibility = View.VISIBLE
-            clientSubtitleView.bringToFront()
-        } else {
-            clientSubtitleView.visibility = View.GONE
+        clientSubtitleView.visibility = View.VISIBLE
+        if (!isUsingVlcBackend()) {
+            // 系统解码覆盖层：清掉 PlayerView 内嵌字幕，避免与覆盖层重复
+            playerView.subtitleView?.setCues(emptyList())
         }
     }
 
@@ -2991,23 +3033,95 @@ class TvVideoPlayerActivity : AppCompatActivity() {
         clientSubtitleLoading = true
         clientSubtitleCacheKey = key
         try {
-            val vtt =
-                TvVideoPlayerApiService.fetchSubtitleVtt(
-                    filePath = item.path,
-                    subtitleIndex = if (isExternal) null else idx,
-                    subtitlePath = if (isExternal) subPath.takeIf { it.isNotEmpty() } else null,
-                )
-            if (vtt.isNullOrBlank()) {
+            var cues: List<TvSubtitleCue> = emptyList()
+            // 原画系统解码的外挂 srt/vtt：本地下载并按实际编码解码后直接解析，
+            // 不依赖服务端生成 VTT，进入播放/切换字幕都更快，也不会因服务端转换失败而没有字幕。
+            if (isExternal && currentQuality == QUALITY_ORIGINAL && !isUsingVlcBackend() &&
+                isLocallyParsableSubtitle(subPath)
+            ) {
+                cues = fetchRawSubtitleText(subPath)?.let { TvWebVttParser.parseWebVtt(it) } ?: emptyList()
+            }
+            if (cues.isEmpty()) {
+                val vtt =
+                    TvVideoPlayerApiService.fetchSubtitleVtt(
+                        filePath = item.path,
+                        subtitleIndex = if (isExternal) null else idx,
+                        subtitlePath = if (isExternal) subPath.takeIf { it.isNotEmpty() } else null,
+                    )
+                if (!vtt.isNullOrBlank()) {
+                    cues = TvWebVttParser.parseWebVtt(vtt)
+                }
+            }
+            if (cues.isEmpty()) {
                 clearClientSubtitle()
                 return
             }
-            clientSubtitleCues = TvWebVttParser.parseWebVtt(vtt)
+            if (!isUsingVlcBackend()) {
+                applyExoSubtitleViewStyle(clientSubtitleView, subtitleBottomPaddingFraction())
+            }
+            clientSubtitleCues = cues
             updateClientSubtitleCue()
         } catch (_: Throwable) {
             clearClientSubtitle()
         } finally {
             clientSubtitleLoading = false
         }
+    }
+
+    /** 本地直接解析即可的外挂文本字幕格式（srt/vtt），解析器兼容 SRT 的时间戳逗号写法。 */
+    private fun isLocallyParsableSubtitle(extPath: String): Boolean {
+        val p = extPath.trim()
+        val dot = p.lastIndexOf('.')
+        if (dot < 0) return false
+        return when (p.substring(dot).lowercase()) {
+            ".srt", ".vtt", ".webvtt" -> true
+            else -> false
+        }
+    }
+
+    private suspend fun fetchRawSubtitleText(extPath: String): String? {
+        val key = extPath.trim()
+        if (key.isEmpty()) return null
+        externalSubtitleTextCache[key]?.let { return it }
+        val path = "/api/file/rawFile?raw=1&path=${Uri.encode(key)}&p2pChannel=file"
+        val bytes =
+            runCatching {
+                ApiController.requestBytes(ApiController.baseUrl, path, timeoutSeconds = 15)
+            }.getOrNull() ?: return null
+        if (bytes.isEmpty()) return null
+        val text = decodeSubtitleText(bytes)
+        if (text.isBlank()) return null
+        if (externalSubtitleTextCache.size >= 20) externalSubtitleTextCache.clear()
+        externalSubtitleTextCache[key] = text
+        return text
+    }
+
+    /** 外挂字幕常见 GBK/GB18030 编码：按 BOM → 严格 UTF-8 → GB18030 的顺序解码。 */
+    private fun decodeSubtitleText(bytes: ByteArray): String {
+        if (bytes.size >= 2) {
+            val b0 = bytes[0].toInt() and 0xFF
+            val b1 = bytes[1].toInt() and 0xFF
+            if (b0 == 0xFF && b1 == 0xFE) return String(bytes, 2, bytes.size - 2, Charsets.UTF_16LE)
+            if (b0 == 0xFE && b1 == 0xFF) return String(bytes, 2, bytes.size - 2, Charsets.UTF_16BE)
+        }
+        if (bytes.size >= 3 &&
+            (bytes[0].toInt() and 0xFF) == 0xEF &&
+            (bytes[1].toInt() and 0xFF) == 0xBB &&
+            (bytes[2].toInt() and 0xFF) == 0xBF
+        ) {
+            return String(bytes, 3, bytes.size - 3, Charsets.UTF_8)
+        }
+        val utf8 =
+            runCatching {
+                Charsets.UTF_8.newDecoder()
+                    .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+                    .decode(java.nio.ByteBuffer.wrap(bytes))
+                    .toString()
+            }.getOrNull()
+        if (utf8 != null) return utf8
+        return runCatching { String(bytes, java.nio.charset.Charset.forName("GB18030")) }
+            .getOrElse { String(bytes, Charsets.ISO_8859_1) }
     }
 
     /** 转码中切换字幕：文本仅刷新 VTT；位图或从位图切走时才重启转码（对齐 Flutter）。 */

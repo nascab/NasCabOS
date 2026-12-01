@@ -46,6 +46,13 @@
         android:textSize="18sp"
         android:visibility="gone" />
 
+    <!-- 文本字幕覆盖层：位于控制层/面板之下，避免字幕压在控制条上 -->
+    <androidx.media3.ui.SubtitleView
+        android:id="@+id/client_subtitle_view"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="gone" />
+
     <View
         android:id="@+id/panel_scrim"
         android:layout_width="match_parent"
@@ -181,12 +188,4 @@
                 android:paddingBottom="12dp" />
         </LinearLayout>
     </FrameLayout>
-
-    <!-- VLC 转码文本字幕：置于最上层，避免被控制条遮挡 -->
-    <androidx.media3.ui.SubtitleView
-        android:id="@+id/client_subtitle_view"
-        android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:elevation="16dp"
-        android:visibility="gone" />
 </FrameLayout>
