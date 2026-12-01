@@ -120,6 +120,11 @@
     <string name="player_quality_original">Оригинал</string>
     <string name="player_setting_speed">Скорость</string>
     <string name="player_setting_audio_track">Аудиодорожка</string>
+    <string name="player_audio_channel">Аудиоканал</string>
+    <string name="player_audio_channel_auto">Авто (по умолчанию)</string>
+    <string name="player_audio_channel_stereo">Стерео</string>
+    <string name="player_audio_channel_left">Левый канал</string>
+    <string name="player_audio_channel_right">Правый канал</string>
     <string name="player_setting_subtitle_track">Субтитры</string>
     <string name="player_setting_subtitle_search">Поиск субтитров</string>
     <string name="player_subtitle_search_title">Поиск субтитров</string>
@@ -283,7 +288,7 @@
     <string name="video_playback_default_quality">Качество воспроизведения по умолчанию</string>
     <string name="video_playback_default_quality_desc">Качество по умолчанию при воспроизведении видео. Разрешения, отличные от оригинала, используют транскодирование и могут снизить нагрузку на сеть.</string>
     <string name="video_playback_default_decoder">Декодер по умолчанию</string>
-    <string name="video_playback_default_decoder_desc">Декодер, используемый по умолчанию при входе в проигрыватель. На Android 11 и новее рекомендуется системный декодер, на более старых версиях — VLC.</string>
+    <string name="video_playback_default_decoder_desc">Декодер, используемый по умолчанию при входе в проигрыватель.</string>
     <string name="feature_placeholder_video">Эта функция находится в разработке</string>
     <string name="feature_placeholder_photos">Эта функция находится в разработке</string>
     <string name="feature_placeholder_music">Эта функция находится в разработке</string>

@@ -120,6 +120,11 @@
     <string name="player_quality_original">Original</string>
     <string name="player_setting_speed">Velocidade</string>
     <string name="player_setting_audio_track">Faixa de áudio</string>
+    <string name="player_audio_channel">Canal de áudio</string>
+    <string name="player_audio_channel_auto">Automático (padrão)</string>
+    <string name="player_audio_channel_stereo">Estéreo</string>
+    <string name="player_audio_channel_left">Canal esquerdo</string>
+    <string name="player_audio_channel_right">Canal direito</string>
     <string name="player_setting_subtitle_track">Legendas</string>
     <string name="player_setting_subtitle_search">Pesquisar legendas</string>
     <string name="player_subtitle_search_title">Pesquisa de legendas</string>
@@ -283,7 +288,7 @@
     <string name="video_playback_default_quality">Qualidade de reprodução padrão</string>
     <string name="video_playback_default_quality_desc">Qualidade padrão ao reproduzir vídeos. Resoluções diferentes do original usam transcodificação e podem reduzir o uso de banda em redes limitadas.</string>
     <string name="video_playback_default_decoder">Decodificador padrão</string>
-    <string name="video_playback_default_decoder_desc">Decodificador usado por padrão ao entrar no player. O decodificador do sistema é recomendado no Android 11 e superior, e o VLC em versões anteriores.</string>
+    <string name="video_playback_default_decoder_desc">Decodificador usado por padrão ao entrar no player.</string>
     <string name="feature_placeholder_video">Esta funcionalidade está em desenvolvimento</string>
     <string name="feature_placeholder_photos">Esta funcionalidade está em desenvolvimento</string>
     <string name="feature_placeholder_music">Esta funcionalidade está em desenvolvimento</string>

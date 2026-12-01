@@ -122,6 +122,11 @@
     <string name="player_quality_original">原画</string>
     <string name="player_setting_speed">倍速</string>
     <string name="player_setting_audio_track">音轨</string>
+    <string name="player_audio_channel">声道</string>
+    <string name="player_audio_channel_auto">自动（默认）</string>
+    <string name="player_audio_channel_stereo">立体声</string>
+    <string name="player_audio_channel_left">左声道</string>
+    <string name="player_audio_channel_right">右声道</string>
     <string name="player_setting_subtitle_track">字幕</string>
     <string name="player_setting_subtitle_search">搜索字幕</string>
     <string name="player_subtitle_search_title">字幕搜索</string>
@@ -288,7 +293,7 @@
     <string name="video_playback_default_quality">默认播放码率</string>
     <string name="video_playback_default_quality_desc">视频播放时默认使用的码率，除原片外其他分辨率使用转码实现，在网络带宽有限时可使用此配置降低带宽需求</string>
     <string name="video_playback_default_decoder">默认解码器</string>
-    <string name="video_playback_default_decoder_desc">进入播放器时默认使用的解码器。Android 11 及以上推荐系统解码，低版本推荐 VLC</string>
+    <string name="video_playback_default_decoder_desc">进入播放器时默认使用的解码器</string>
     <string name="feature_placeholder_video">功能开发中</string>
     <string name="feature_placeholder_photos">功能开发中</string>
     <string name="feature_placeholder_music">功能开发中</string>

@@ -1,7 +1,6 @@
 package com.nascabos.tv.modules.video_player
 
 import android.content.Context
-import android.os.Build
 import com.nascabos.tv.R
 
 object VideoPlaybackSettingsStore {
@@ -59,10 +58,8 @@ object VideoPlaybackSettingsStore {
         }
     }
 
-    /** 系统默认值：Android 11 及以上用系统解码，其余用 VLC。 */
-    fun deviceDefaultDecoder(): String {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) DECODER_SYSTEM else DECODER_VLC
-    }
+    /** 默认解码器统一为 VLC。 */
+    fun deviceDefaultDecoder(): String = DECODER_VLC
 
     fun getDefaultDecoder(context: Context): String {
         val saved =

@@ -120,6 +120,11 @@
     <string name="player_quality_original">أصلية</string>
     <string name="player_setting_speed">السرعة</string>
     <string name="player_setting_audio_track">المسار الصوتي</string>
+    <string name="player_audio_channel">قناة صوتية</string>
+    <string name="player_audio_channel_auto">تلقائي (افتراضي)</string>
+    <string name="player_audio_channel_stereo">ستيريو</string>
+    <string name="player_audio_channel_left">القناة اليسرى</string>
+    <string name="player_audio_channel_right">القناة اليمنى</string>
     <string name="player_setting_subtitle_track">الترجمة</string>
     <string name="player_setting_subtitle_search">بحث عن الترجمات</string>
     <string name="player_subtitle_search_title">بحث الترجمات</string>
@@ -283,7 +288,7 @@
     <string name="video_playback_default_quality">جودة التشغيل الافتراضية</string>
     <string name="video_playback_default_quality_desc">الجودة الافتراضية عند تشغيل الفيديو. الدقات غير الأصلية تستخدم إعادة الترميز ويمكنها تقليل استهلاك النطاق الترددي على الشبكات المحدودة.</string>
     <string name="video_playback_default_decoder">وحدة فك الترميز الافتراضية</string>
-    <string name="video_playback_default_decoder_desc">وحدة فك الترميز المستخدمة افتراضيًا عند الدخول إلى المشغل. يُوصى بمشغل النظام في Android 11 والإصدارات الأحدث، وVLC في الإصدارات الأقدم.</string>
+    <string name="video_playback_default_decoder_desc">وحدة فك الترميز المستخدمة افتراضيًا عند الدخول إلى المشغل.</string>
     <string name="feature_placeholder_video">هذه الميزة قيد التطوير</string>
     <string name="feature_placeholder_photos">هذه الميزة قيد التطوير</string>
     <string name="feature_placeholder_music">هذه الميزة قيد التطوير</string>

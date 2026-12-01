@@ -120,6 +120,11 @@
     <string name="player_quality_original">원본</string>
     <string name="player_setting_speed">속도</string>
     <string name="player_setting_audio_track">오디오 트랙</string>
+    <string name="player_audio_channel">오디오 채널</string>
+    <string name="player_audio_channel_auto">자동(기본)</string>
+    <string name="player_audio_channel_stereo">스테레오</string>
+    <string name="player_audio_channel_left">왼쪽 채널</string>
+    <string name="player_audio_channel_right">오른쪽 채널</string>
     <string name="player_setting_subtitle_track">자막</string>
     <string name="player_setting_subtitle_search">자막 검색</string>
     <string name="player_subtitle_search_title">자막 검색</string>
@@ -283,7 +288,7 @@
     <string name="video_playback_default_quality">기본 재생 화질</string>
     <string name="video_playback_default_quality_desc">동영상 재생 시 기본으로 사용하는 화질입니다. 원본 외 해상도는 트랜스코딩을 사용하며, 네트워크 대역폭이 제한적일 때 대역폭을 줄이는 데 도움이 됩니다.</string>
     <string name="video_playback_default_decoder">기본 디코더</string>
-    <string name="video_playback_default_decoder_desc">플레이어 진입 시 기본으로 사용할 디코더입니다. Android 11 이상에서는 시스템 디코더, 이전 버전에서는 VLC를 권장합니다.</string>
+    <string name="video_playback_default_decoder_desc">플레이어 진입 시 기본으로 사용할 디코더입니다.</string>
     <string name="feature_placeholder_video">이 기능은 개발 중입니다</string>
     <string name="feature_placeholder_photos">이 기능은 개발 중입니다</string>
     <string name="feature_placeholder_music">이 기능은 개발 중입니다</string>

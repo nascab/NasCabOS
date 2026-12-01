@@ -157,6 +157,8 @@ class TvVideoPlayerActivity : AppCompatActivity() {
     private var noAudioMode: Boolean = false
     private var triedNoAudioFallback: Boolean = false
     private var autoSwitchedToTranscode: Boolean = false
+    /** VLC 声道模式（stereo-mode），仅 VLC 后端生效；AUDIO_CHANNEL_AUTO 表示跟随媒体默认。 */
+    private var audioChannelMode: Int = AUDIO_CHANNEL_AUTO
 
     private var seekKeyHeld: Boolean = false
     private var seekHeldKeyCode: Int = 0
@@ -214,6 +216,7 @@ class TvVideoPlayerActivity : AppCompatActivity() {
         Quality,
         Speed,
         Audio,
+        AudioChannel,
         Subtitle,
         SubtitleSearch,
         SubtitleSize,
@@ -227,6 +230,7 @@ class TvVideoPlayerActivity : AppCompatActivity() {
         Quality,
         Speed,
         Audio,
+        AudioChannel,
         Subtitle,
         SubtitleSize,
         Decoder,
@@ -332,6 +336,7 @@ class TvVideoPlayerActivity : AppCompatActivity() {
                     PanelMode.Quality,
                     PanelMode.Speed,
                     PanelMode.Audio,
+                    PanelMode.AudioChannel,
                     PanelMode.Subtitle,
                     PanelMode.SubtitleSearch,
                     PanelMode.SubtitleSize,
@@ -970,6 +975,10 @@ class TvVideoPlayerActivity : AppCompatActivity() {
         media.addOption(":subsdec-encoding=GB18030")
         media.setHWDecoderEnabled(true, false)
         if (noAudioMode) media.addOption(":no-audio")
+        // VLC 声道选择：0=自动, 1=立体声, 3=左声道, 4=右声道
+        if (audioChannelMode != AUDIO_CHANNEL_AUTO) {
+            media.addOption(":stereo-mode=$audioChannelMode")
+        }
         val subtitleUrl = selectedExternalSubtitleUrl()
         if (subtitleUrl != null) {
             lastExternalSubtitleUrl = subtitleUrl
@@ -1734,6 +1743,10 @@ class TvVideoPlayerActivity : AppCompatActivity() {
                 panelTitle.text = getString(R.string.player_setting_audio_track)
                 panelAdapter.submit(buildAudioRows())
             }
+            PanelMode.AudioChannel -> {
+                panelTitle.text = getString(R.string.player_audio_channel)
+                panelAdapter.submit(buildAudioChannelRows())
+            }
             PanelMode.Subtitle -> {
                 panelTitle.text = getString(R.string.player_setting_subtitle_track)
                 panelAdapter.submit(buildSubtitleRows())
@@ -1793,6 +1806,7 @@ class TvVideoPlayerActivity : AppCompatActivity() {
                     OptionAction.Quality -> showPanel(PanelMode.Quality)
                     OptionAction.Speed -> showPanel(PanelMode.Speed)
                     OptionAction.Audio -> showPanel(PanelMode.Audio)
+                    OptionAction.AudioChannel -> showPanel(PanelMode.AudioChannel)
                     OptionAction.Subtitle -> showPanel(PanelMode.Subtitle)
                     OptionAction.SubtitleSize -> showPanel(PanelMode.SubtitleSize)
                     OptionAction.Decoder -> showPanel(PanelMode.Decoder)
@@ -1841,6 +1855,20 @@ class TvVideoPlayerActivity : AppCompatActivity() {
                         playCurrent(startSeconds = keep)
                     }
                     saveProgress()
+                }
+                updateStateText()
+                hidePanel()
+            }
+            PanelMode.AudioChannel -> {
+                val ch = AUDIO_CHANNEL_OPTIONS.getOrNull(position) ?: return
+                if (ch == audioChannelMode) return
+                audioChannelMode = ch
+                val keep = currentPositionSeconds()
+                lifecycleScope.launch {
+                    if (currentQuality != QUALITY_ORIGINAL) {
+                        stopTranscodingIfNeeded()
+                    }
+                    playCurrent(startSeconds = keep)
                 }
                 updateStateText()
                 hidePanel()
@@ -1936,6 +1964,7 @@ class TvVideoPlayerActivity : AppCompatActivity() {
                 OptionAction.Quality -> TvPanelRow(getString(R.string.player_setting_quality), qualityLabel(currentQuality))
                 OptionAction.Speed -> TvPanelRow(getString(R.string.player_setting_speed), "${playbackSpeed}x")
                 OptionAction.Audio -> TvPanelRow(getString(R.string.player_setting_audio_track), audio)
+                OptionAction.AudioChannel -> TvPanelRow(getString(R.string.player_audio_channel), audioChannelLabel(audioChannelMode))
                 OptionAction.Subtitle -> TvPanelRow(getString(R.string.player_setting_subtitle_track), sub)
                 OptionAction.SubtitleSize -> TvPanelRow(getString(R.string.player_setting_subtitle_size), subtitleTextSizeLabel(currentSubtitleTextSizeSp))
                 OptionAction.Decoder -> TvPanelRow(getString(R.string.player_setting_decoder), decoderPreferenceLabel())
@@ -1951,6 +1980,7 @@ class TvVideoPlayerActivity : AppCompatActivity() {
         out += OptionAction.Quality
         out += OptionAction.Speed
         out += OptionAction.Audio
+        if (isUsingVlcBackend()) out += OptionAction.AudioChannel
         out += OptionAction.Subtitle
         if (!isUsingVlcBackend()) {
             out += OptionAction.SubtitleSize
@@ -1979,6 +2009,22 @@ class TvVideoPlayerActivity : AppCompatActivity() {
         return audioTracks.map { t ->
             val mark = if (t.label == currentAudioLabel) "✓" else ""
             TvPanelRow(title = "${t.label} $mark".trim(), subtitle = "")
+        }
+    }
+
+    private fun buildAudioChannelRows(): List<TvPanelRow> {
+        return AUDIO_CHANNEL_OPTIONS.map { mode ->
+            val mark = if (mode == audioChannelMode) "✓" else ""
+            TvPanelRow(title = "${audioChannelLabel(mode)} $mark".trim(), subtitle = "")
+        }
+    }
+
+    private fun audioChannelLabel(mode: Int): String {
+        return when (mode) {
+            AUDIO_CHANNEL_STEREO -> getString(R.string.player_audio_channel_stereo)
+            AUDIO_CHANNEL_LEFT -> getString(R.string.player_audio_channel_left)
+            AUDIO_CHANNEL_RIGHT -> getString(R.string.player_audio_channel_right)
+            else -> getString(R.string.player_audio_channel_auto)
         }
     }
 
@@ -3209,6 +3255,17 @@ class TvVideoPlayerActivity : AppCompatActivity() {
             listOf(
                 DECODER_PREF_SYSTEM,
                 DECODER_PREF_VLC,
+            )
+        private const val AUDIO_CHANNEL_AUTO = 0
+        private const val AUDIO_CHANNEL_STEREO = 1
+        private const val AUDIO_CHANNEL_LEFT = 3
+        private const val AUDIO_CHANNEL_RIGHT = 4
+        private val AUDIO_CHANNEL_OPTIONS =
+            listOf(
+                AUDIO_CHANNEL_AUTO,
+                AUDIO_CHANNEL_STEREO,
+                AUDIO_CHANNEL_LEFT,
+                AUDIO_CHANNEL_RIGHT,
             )
         private val QUALITY_OPTIONS =
             listOf(

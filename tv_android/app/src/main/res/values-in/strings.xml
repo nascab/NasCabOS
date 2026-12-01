@@ -120,6 +120,11 @@
     <string name="player_quality_original">Asli</string>
     <string name="player_setting_speed">Kecepatan</string>
     <string name="player_setting_audio_track">Jalur Audio</string>
+    <string name="player_audio_channel">Saluran audio</string>
+    <string name="player_audio_channel_auto">Otomatis (default)</string>
+    <string name="player_audio_channel_stereo">Stereo</string>
+    <string name="player_audio_channel_left">Saluran kiri</string>
+    <string name="player_audio_channel_right">Saluran kanan</string>
     <string name="player_setting_subtitle_track">Subtitle</string>
     <string name="player_setting_subtitle_search">Cari subtitle</string>
     <string name="player_subtitle_search_title">Pencarian subtitle</string>
@@ -283,7 +288,7 @@
     <string name="video_playback_default_quality">Kualitas pemutaran default</string>
     <string name="video_playback_default_quality_desc">Kualitas default saat memutar video. Resolusi selain asli menggunakan transkode dan dapat mengurangi bandwidth pada jaringan terbatas.</string>
     <string name="video_playback_default_decoder">Decoder default</string>
-    <string name="video_playback_default_decoder_desc">Decoder yang digunakan secara default saat masuk ke pemutar. Disarankan decoder sistem pada Android 11 ke atas, VLC pada versi lebih lama.</string>
+    <string name="video_playback_default_decoder_desc">Decoder yang digunakan secara default saat masuk ke pemutar.</string>
     <string name="feature_placeholder_video">Fitur ini sedang dikembangkan</string>
     <string name="feature_placeholder_photos">Fitur ini sedang dikembangkan</string>
     <string name="feature_placeholder_music">Fitur ini sedang dikembangkan</string>
