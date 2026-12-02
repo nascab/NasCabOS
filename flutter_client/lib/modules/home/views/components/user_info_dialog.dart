@@ -318,9 +318,16 @@ class _UserInfoDialogState extends State<UserInfoDialog> {
     required bool hasPairCode,
     ServerInfoBean? currentServer,
   }) async {
-    // P2P直连/P2P中继即当前服务器的「远程连接偏好」（不再有独立的全局 ICE
-    // 偏好），✓ 标识当前服务器级偏好状态
-    final relayPreferred = currentServer?.p2pRelayPreferred ?? false;
+    // ✓ 标识当前实际连接方式（与「连接方式」行展示一致）：
+    // 直连勾选「直连」；P2P 时按实际传输类型勾选直连/中继，
+    // kind 未确认（建连中）时按意图（强制中继模式）判定
+    final api = ApiController.instance;
+    final isP2p = api.isP2pMode;
+    final kind = api.p2pTransportKind;
+    final isRelay = isP2p &&
+        (kind == P2pTransportKind.relay ||
+            (kind == P2pTransportKind.unknown &&
+                api.devConnectMode == DevConnectMode.p2pRelay));
     final selected = await showDialog<DevConnectMode>(
       context: context,
       builder: (context) {
@@ -329,14 +336,16 @@ class _UserInfoDialogState extends State<UserInfoDialog> {
           children: [
             SimpleDialogOption(
               onPressed: () => Navigator.of(context).pop(DevConnectMode.direct),
-              child: Text('dev_connect_mode_direct'.tr),
+              child: Text(
+                (!isP2p ? '✓ ' : '') + 'dev_connect_mode_direct'.tr,
+              ),
             ),
             if (hasPairCode) ...[
               SimpleDialogOption(
                 onPressed: () =>
                     Navigator.of(context).pop(DevConnectMode.p2pDirect),
                 child: Text(
-                  (relayPreferred ? '' : '✓ ') +
+                  (isP2p && !isRelay ? '✓ ' : '') +
                       'dev_connect_mode_p2p_direct'.tr,
                 ),
               ),
@@ -344,7 +353,7 @@ class _UserInfoDialogState extends State<UserInfoDialog> {
                 onPressed: () =>
                     Navigator.of(context).pop(DevConnectMode.p2pRelay),
                 child: Text(
-                  (relayPreferred ? '✓ ' : '') +
+                  (isRelay ? '✓ ' : '') +
                       'dev_connect_mode_p2p_relay'.tr,
                 ),
               ),
