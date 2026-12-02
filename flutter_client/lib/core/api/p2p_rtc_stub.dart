@@ -81,6 +81,9 @@ class P2pRtcClient {
   final Map<P2pRtcChannel, _RtcChannelState> _channels = {};
   Timer? _apiHeartbeatTimer;
 
+  /// 请求 id 随机源：共享实例，避免每次请求新建 [Random]。
+  final Random _idRandom = Random();
+
   /// 连接意外断开（pc Failed/Closed 且非本端主动 close）时的通知回调。
   /// 由 controller 注册，用于触发资源清理与自动重连；
   /// 此前 pc Failed/Closed 仅内部 close 不上报，链路死亡后上层无感知（假在线）
@@ -230,23 +233,135 @@ class P2pRtcClient {
     }
   }
 
+  /// 让路期间大流量通道发送体分片时的出站缓冲上限。
+  static const int _bulkYieldPerDcLimitBytes = 20 * 1024;
+
+  /// api/file 控制帧让路窗口：在途等待数与截止时间戳（毫秒）。
+  int _bulkYieldWaiters = 0;
+  int _bulkYieldUntilMs = 0;
+
+  /// 下载主动让路：api/file 发控制帧前向服务端发 flow:pause 停掉下载流，
+  /// 请求结束后延时恢复。下载方向客户端出站只有 ACK，bufferedAmount 恒低，
+  /// 被动等待看不到服务端队列积压；ACK 随收随补，服务端也不会自行停发，
+  /// 因此必须主动暂停（与用户手动暂停下载后接口立即恢复是同一机制）。
+  bool _downloadPausedForYield = false;
+  Timer? _downloadResumeTimer;
+
+  // 调试埋点（仅 debug）：定位下载期间 api 延迟卡在哪一段
+  final Map<String, List<int>> _dbgApiTiming = {};
+  final Map<String, String> _dbgApiPath = {};
+  int _dbgDlChunks = 0;
+  int _dbgDlBytes = 0;
+  Timer? _dbgRateTimer;
+
+  /// 大流量通道发送体分片时实际使用的 drain 上限：api/file 让路窗口内收紧到
+  /// [_bulkYieldPerDcLimitBytes]，其余通道/时段沿用 [limit]。
+  int _bulkSendDrainLimit(P2pRtcChannel channel, int limit) {
+    if (!_isBulkChannel(channel)) return limit;
+    if (_bulkYieldWaiters <= 0) return limit;
+    if (DateTime.now().millisecondsSinceEpoch >= _bulkYieldUntilMs) {
+      return limit;
+    }
+    return min(limit, _bulkYieldPerDcLimitBytes);
+  }
+
+  /// 在 api/file 发出控制帧前短暂等待大流量 DC 出站缓冲下降，给 SCTP 让出机会。
   Future<void> _yieldBulkBuffersBeforeHighPriorityControlSend() async {
     const maxWait = Duration(milliseconds: 800);
-    const perDcLimit = 20 * 1024;
     final deadline = DateTime.now().add(maxWait);
-    while (DateTime.now().isBefore(deadline)) {
-      var congested = false;
-      for (final e in _channels.entries) {
-        if (!_isBulkChannel(e.key)) continue;
-        final d = e.value.dc;
-        if (d.state != RTCDataChannelState.RTCDataChannelOpen) continue;
-        if ((d.bufferedAmount ?? 0) > perDcLimit) {
-          congested = true;
-          break;
+    // 仅等待而不收紧时，上传通道会把出站缓冲维持在自身 drain 上限（48KB~256KB，
+    // 恒高于 20KB 目标），让路条件永不满足，api/file 每个请求都会等满 800ms。
+    // 这里同时让大流量通道让路（见 _bulkSendDrainLimit），使其缓冲真正回落；
+    // 等待结束后立即恢复其原上限，避免持续拖慢上传/视频。
+    _bulkYieldWaiters += 1;
+    _bulkYieldUntilMs = max(_bulkYieldUntilMs, deadline.millisecondsSinceEpoch);
+    // 新的高优先级请求到达：取消 linger 恢复，保持下载暂停
+    _downloadResumeTimer?.cancel();
+    _downloadResumeTimer = null;
+    _pauseDownloadForYieldIfNeeded();
+    try {
+      while (true) {
+        var congested = false;
+        for (final e in _channels.entries) {
+          if (!_isBulkChannel(e.key)) continue;
+          final d = e.value.dc;
+          if (d.state != RTCDataChannelState.RTCDataChannelOpen) continue;
+          if ((d.bufferedAmount ?? 0) > _bulkYieldPerDcLimitBytes) {
+            congested = true;
+            break;
+          }
         }
+        if (!congested) return;
+        if (!DateTime.now().isBefore(deadline)) return;
+        await Future<void>.delayed(const Duration(milliseconds: 8));
       }
-      if (!congested) return;
-      await Future<void>.delayed(const Duration(milliseconds: 8));
+    } finally {
+      _bulkYieldWaiters -= 1;
+      if (_bulkYieldWaiters <= 0) {
+        _scheduleDownloadResumeAfterYield();
+      }
+    }
+  }
+
+  /// 下载活跃时主动暂停其服务端流（flow:pause），让 api/file 控制帧与响应
+  /// 不再排在下载块之后。仅在最近有入站数据时暂停，避免空闲流被无谓暂停。
+  void _pauseDownloadForYieldIfNeeded() {
+    if (_downloadPausedForYield) return;
+    final st = _channels[P2pRtcChannel.download];
+    if (st == null) return;
+    if (st.dc.state != RTCDataChannelState.RTCDataChannelOpen) return;
+    if (st.pendingStreams.isEmpty) return;
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    if (nowMs - st.lastRxAtMs > 300) return;
+    var sent = false;
+    for (final id in st.pendingStreams.keys.toList()) {
+      try {
+        _sendControlMessage(st, {
+          'type': '${st.prefix}:flow',
+          'id': id,
+          'action': 'pause',
+        });
+        sent = true;
+      } catch (_) {}
+    }
+    if (sent) _downloadPausedForYield = true;
+  }
+
+  /// 最后一个高优先级请求结束后延时恢复下载，避免轮询类请求频繁 pause/resume。
+  void _scheduleDownloadResumeAfterYield() {
+    if (!_downloadPausedForYield) return;
+    _downloadResumeTimer?.cancel();
+    _downloadResumeTimer = Timer(const Duration(milliseconds: 150), () {
+      _downloadResumeTimer = null;
+      if (_bulkYieldWaiters > 0) return;
+      // 暂停必须持续到 api/file 响应收完，而非请求发出：否则下载在响应
+      // 回传期间恢复，继续占满共享 SCTP 发送队列，把响应饿死。
+      final api = _channels[P2pRtcChannel.api];
+      final file = _channels[P2pRtcChannel.file];
+      final apiBusy = (api != null && api.pending.isNotEmpty) ||
+          (file != null && file.pending.isNotEmpty);
+      if (apiBusy) {
+        _scheduleDownloadResumeAfterYield();
+        return;
+      }
+      _resumeDownloadAfterYield();
+    });
+  }
+
+  void _resumeDownloadAfterYield() {
+    if (!_downloadPausedForYield) return;
+    _downloadPausedForYield = false;
+    final st = _channels[P2pRtcChannel.download];
+    if (st == null) return;
+    if (st.dc.state != RTCDataChannelState.RTCDataChannelOpen) return;
+    for (final id in st.pendingStreams.keys.toList()) {
+      try {
+        _sendControlMessage(st, {
+          'type': '${st.prefix}:flow',
+          'id': id,
+          'action': 'resume',
+        });
+      } catch (_) {}
     }
   }
 
@@ -854,6 +969,8 @@ class P2pRtcClient {
       debugPrint('[P2P-ICE] 连接状态变化 -> $state | sid=$sid');
       if (state == RTCPeerConnectionState.RTCPeerConnectionStateConnected) {
         Future.delayed(const Duration(milliseconds: 800), () async {
+          // 仅用于调试输出的候选对统计：release 下不采集
+          if (!kDebugMode) return;
           try {
             final stats = await pc.getStats();
             // 找所有 succeeded 对，区分是否 nominated（实际使用的路径）
@@ -1295,12 +1412,14 @@ class P2pRtcClient {
       case P2pRtcChannel.download:
         final vp = _hasVideoPriorityContentionFor(st.channel);
         if (hp) {
-          return (96 * 1024, const Duration(milliseconds: 30));
+          return (32 * 1024, const Duration(milliseconds: 10));
         }
         if (vp) {
           return (128 * 1024, const Duration(milliseconds: 36));
         }
-        return (256 * 1024, const Duration(milliseconds: 48));
+        // 服务端 download 在途窗口已收紧到 1MB（限制其对 api 的队头阻塞），
+        // ACK 节拍同比加密，吞吐上限（窗口 / ACK 间隔）不降
+        return (64 * 1024, const Duration(milliseconds: 12));
       case P2pRtcChannel.upload:
         final vp = _hasVideoPriorityContentionFor(st.channel);
         if (hp) {
@@ -1364,7 +1483,7 @@ class P2pRtcClient {
     if (dc.state != RTCDataChannelState.RTCDataChannelOpen) return;
     try {
       if (st.channel == P2pRtcChannel.download) {
-        final minGapMs = _hasHighPriorityContention() ? 45 : 85;
+        final minGapMs = _hasHighPriorityContention() ? 8 : 12;
         final now = DateTime.now().millisecondsSinceEpoch;
         final last = _downloadAckLastMs(
           st,
@@ -1556,6 +1675,19 @@ class P2pRtcClient {
   Future<void> _handleBinaryChunk(_RtcChannelState st, Uint8List bytes) async {
     if (bytes.isEmpty || bytes[0] != 0x01) return;
     if (bytes.length < 2) return;
+    if (kDebugMode && st.channel == P2pRtcChannel.download) {
+      _dbgDlChunks++;
+      _dbgDlBytes += bytes.length;
+      _dbgRateTimer ??= Timer.periodic(const Duration(seconds: 1), (_) {
+        _p2pDebugLog(
+          'DL rate ${_dbgDlChunks}chunk/s '
+          '${(_dbgDlBytes / 1048576).toStringAsFixed(1)}MB/s '
+          'apiPending=${_channels[P2pRtcChannel.api]?.pending.length ?? 0}',
+        );
+        _dbgDlChunks = 0;
+        _dbgDlBytes = 0;
+      });
+    }
     var offset = 1;
     final idLen = bytes[offset];
     offset++;
@@ -1715,6 +1847,16 @@ class P2pRtcClient {
         if (!sst.start.isCompleted) {
           sst.start.complete(_StreamStart(status: status, headers: headers));
         }
+        // 让路暂停期间新开的下载流也要暂停，否则会绕过让路继续灌入
+        if (_downloadPausedForYield && st.prefix == 'download') {
+          try {
+            _sendControlMessage(st, {
+              'type': '${st.prefix}:flow',
+              'id': id,
+              'action': 'pause',
+            });
+          } catch (_) {}
+        }
         return;
       }
       final c = st.pending[id];
@@ -1739,6 +1881,10 @@ class P2pRtcClient {
         builder: BytesBuilder(copy: false),
         length: length,
       );
+      if (kDebugMode) {
+        final t = _dbgApiTiming[id];
+        if (t != null) t[2] = DateTime.now().millisecondsSinceEpoch;
+      }
       return;
     }
     if (type == '$prefix:res:end') {
@@ -1766,20 +1912,33 @@ class P2pRtcClient {
       st.pending.remove(id);
       if (stc.completer.isCompleted) return;
       final encoded = stc.builder.takeBytes();
+      // 响应已完整到达，先交付结果；ACK 交给后台 flush
+      //（大流量通道的 ACK 有发送间隔节流，不应拖住响应完成）
+      stc.completer.complete(
+        P2pApiResponse(
+          status: stc.status,
+          headers: stc.headers,
+          bodyBytes: encoded,
+        ),
+      );
+      if (kDebugMode) {
+        final t = _dbgApiTiming.remove(id);
+        final p = _dbgApiPath.remove(id);
+        if (t != null) {
+          final now = DateTime.now().millisecondsSinceEpoch;
+          final ttfb = t[2] > 0 ? t[2] - t[1] : -1;
+          final body = t[2] > 0 ? now - t[2] : -1;
+          _p2pDebugLog(
+            'API ${p ?? id} yield=${t[1] - t[0]}ms ttfb=${ttfb}ms '
+            'body=${body}ms total=${now - t[0]}ms',
+          );
+        }
+      }
       unawaited(() async {
         try {
           await _flushChunkAck(st, id, stc, detached: true);
         } catch (_) {}
         stc.chunkAckScheduled = false;
-        if (!stc.completer.isCompleted) {
-          stc.completer.complete(
-            P2pApiResponse(
-              status: stc.status,
-              headers: stc.headers,
-              bodyBytes: encoded,
-            ),
-          );
-        }
       }());
       return;
     }
@@ -1792,7 +1951,7 @@ class P2pRtcClient {
   }) {
     final st = _requireChannel(channel);
     final id =
-        '${DateTime.now().microsecondsSinceEpoch}_${Random().nextInt(1 << 30)}';
+        '${DateTime.now().microsecondsSinceEpoch}_${_idRandom.nextInt(1 << 30)}';
 
     final outgoingHeaders = <String, String>{};
     headers.forEach((k, v) {
@@ -1897,9 +2056,14 @@ class P2pRtcClient {
     bool aborted = false;
 
     Future<void> waitDrain() async {
-      final limit = _sendDrainLimitBytes(channel);
       final startedAt = DateTime.now();
-      while ((dc.bufferedAmount ?? 0) > limit) {
+      while (true) {
+        // 每轮重新取上限：竞争状态与 api/file 让路窗口都会动态改变上限
+        final limit = _bulkSendDrainLimit(
+          channel,
+          _sendDrainLimitBytes(channel),
+        );
+        if ((dc.bufferedAmount ?? 0) <= limit) return;
         if (aborted) throw Exception('p2p_canceled');
         if (DateTime.now().difference(startedAt) >
             const Duration(seconds: 30)) {
@@ -1910,7 +2074,7 @@ class P2pRtcClient {
     }
 
     final id =
-        '${DateTime.now().microsecondsSinceEpoch}_${Random().nextInt(1 << 30)}';
+        '${DateTime.now().microsecondsSinceEpoch}_${_idRandom.nextInt(1 << 30)}';
     final c = Completer<P2pApiResponse>();
     st.pending[id] = c;
 
@@ -1948,7 +2112,12 @@ class P2pRtcClient {
     final prefix = st.prefix;
     try {
       if (channel == P2pRtcChannel.api || channel == P2pRtcChannel.file) {
+        final t0 = DateTime.now().millisecondsSinceEpoch;
         await _yieldBulkBuffersBeforeHighPriorityControlSend();
+        if (kDebugMode) {
+          _dbgApiTiming[id] = [t0, DateTime.now().millisecondsSinceEpoch, 0];
+          _dbgApiPath[id] = path;
+        }
       }
       final rawBody = bodyBytes is Uint8List
           ? bodyBytes
@@ -2100,9 +2269,14 @@ class P2pRtcClient {
     final prefix = st.prefix;
 
     Future<void> waitDrain() async {
-      final limit = _streamSendDrainLimitBytes(channel);
       final startedAt = DateTime.now();
-      while ((dc.bufferedAmount ?? 0) > limit) {
+      while (true) {
+        // 每轮重新取上限：竞争状态与 api/file 让路窗口都会动态改变上限
+        final limit = _bulkSendDrainLimit(
+          channel,
+          _streamSendDrainLimitBytes(channel),
+        );
+        if ((dc.bufferedAmount ?? 0) <= limit) return;
         if (DateTime.now().difference(startedAt) >
             const Duration(seconds: 30)) {
           return;
@@ -2112,7 +2286,7 @@ class P2pRtcClient {
     }
 
     final id =
-        '${DateTime.now().microsecondsSinceEpoch}_${Random().nextInt(1 << 30)}';
+        '${DateTime.now().microsecondsSinceEpoch}_${_idRandom.nextInt(1 << 30)}';
 
     Timer? flowPauseTimer;
     bool flowPaused = false;
@@ -2197,7 +2371,12 @@ class P2pRtcClient {
 
     try {
       if (channel == P2pRtcChannel.api || channel == P2pRtcChannel.file) {
+        final t0 = DateTime.now().millisecondsSinceEpoch;
         await _yieldBulkBuffersBeforeHighPriorityControlSend();
+        if (kDebugMode) {
+          _dbgApiTiming[id] = [t0, DateTime.now().millisecondsSinceEpoch, 0];
+          _dbgApiPath[id] = path;
+        }
       }
       final rawBody = bodyBytes is Uint8List
           ? bodyBytes
@@ -2344,6 +2523,11 @@ class P2pRtcClient {
     _closedByUs = true;
     _apiHeartbeatTimer?.cancel();
     _apiHeartbeatTimer = null;
+    _downloadResumeTimer?.cancel();
+    _downloadResumeTimer = null;
+    _downloadPausedForYield = false;
+    _dbgRateTimer?.cancel();
+    _dbgRateTimer = null;
 
     final pc = _pc;
     _pc = null;
@@ -2351,14 +2535,20 @@ class P2pRtcClient {
     final channels = Map<P2pRtcChannel, _RtcChannelState>.from(_channels);
     _channels.clear();
 
+    // 各数据通道相互独立，并行关闭；仍需全部关闭完成后再销毁 peerConnection
+    await Future.wait(
+      channels.values.map((st) async {
+        try {
+          // 必须 await 数据通道关闭完成后再销毁 peerConnection：
+          // RTCDataChannelNative.close() 在发送 dataChannelClose 前还会 await
+          // 流关闭/事件订阅取消；若不 await，pc.dispose() 的消息会先到达原生层，
+          // 导致 dataChannelClose 报 peerConnection is null 且异常未捕获
+          await st.dc.close().timeout(const Duration(seconds: 2));
+        } catch (_) {}
+      }),
+    );
+
     for (final st in channels.values) {
-      try {
-        // 必须 await 数据通道关闭完成后再销毁 peerConnection：
-        // RTCDataChannelNative.close() 在发送 dataChannelClose 前还会 await
-        // 流关闭/事件订阅取消；若不 await，pc.dispose() 的消息会先到达原生层，
-        // 导致 dataChannelClose 报 peerConnection is null 且异常未捕获
-        await st.dc.close().timeout(const Duration(seconds: 2));
-      } catch (_) {}
       if (!st.ready.isCompleted) {
         st.ready.completeError(Exception('p2p_closed'));
       }

@@ -322,12 +322,13 @@ class UploadCore {
               throw Exception('invalid_fileRef');
             }
 
-            final chunkBytes = await fileRef
-                .openRead(start, end)
-                .fold<List<int>>(<int>[], (acc, data) {
-                  acc.addAll(data);
-                  return acc;
-                });
+            // 直接读入定长 Uint8List：避免可增长 List<int> 反复扩容拷贝，
+            // 再以流形式挂到 multipart，省去 fromBytes 的整块复制
+            final chunkBuilder = BytesBuilder(copy: false);
+            await for (final data in fileRef.openRead(start, end)) {
+              chunkBuilder.add(data);
+            }
+            final chunkBytes = chunkBuilder.takeBytes();
 
             final req = http.MultipartRequest(
               'POST',
@@ -352,9 +353,10 @@ class UploadCore {
               req.fields['birthtimeMs'] = fileBirthtimeMs.toString();
             }
             req.files.add(
-              http.MultipartFile.fromBytes(
+              http.MultipartFile(
                 'file',
-                chunkBytes,
+                Stream<Uint8List>.value(chunkBytes),
+                chunkBytes.length,
                 filename: 'chunk',
               ),
             );

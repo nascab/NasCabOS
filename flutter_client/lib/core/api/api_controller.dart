@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' show Random;
 import 'package:NasCabOS/core/user/current_user_controller.dart';
 import 'package:crypto/crypto.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
@@ -65,6 +66,12 @@ class ApiController extends GetxController {
   WebSocketChannel? _p2pChannel;
   StreamSubscription? _p2pSub;
   Timer? _p2pWsHeartbeatTimer;
+  /// 最近一次收到信令 pong 的时间戳（毫秒）；心跳定时器据此判定半开连接
+  int _p2pLastPongAtMs = 0;
+  /// 超过该时长未收到 pong 视为链路断开（心跳周期 15s，约 2~3 个周期）
+  static const int _p2pWsPongTimeoutMs = 40 * 1000;
+  /// 重连退避抖动的随机源
+  final Random _p2pJitterRandom = Random();
   Timer? _p2pReconnectTimer;
   Future<void> _p2pConnectQueue = Future.value();
   int _p2pReconnectAttempts = 0;

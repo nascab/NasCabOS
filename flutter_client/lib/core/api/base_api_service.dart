@@ -28,6 +28,11 @@ abstract class BaseApiService {
   static const int defaultMaxRetries = 1;
   static const Duration defaultRetryDelay = Duration(milliseconds: 500);
 
+  /// P2P 模式下 apiRequest 的默认超时。非 P2P 默认 10s；P2P 此前落到 RTC 层的
+  /// 5 分钟兜底，挂死请求会阻塞加载框并叠加重试。这里给 API 调用一个有界默认值
+  ///（仍远大于直连 10s，为中继传输留余量）；显式传 timeout 的调用不受影响。
+  static const Duration p2pApiDefaultTimeout = Duration(seconds: 60);
+
   // ── 网络异常弹窗（全局去重） ──
   /// 连续请求失败计数
   static int _consecutiveFailCount = 0;
@@ -63,7 +68,7 @@ abstract class BaseApiService {
     if (_shouldUseP2pProxy()) {
       final streamed = await apiController.sendP2pRequest(
         request,
-        timeout: timeout,
+        timeout: timeout ?? p2pApiDefaultTimeout,
         cancelFuture: cancelFuture,
       );
       return http.Response.fromStream(streamed);
@@ -314,6 +319,14 @@ abstract class BaseApiService {
 
         // 如果是最后一次尝试，返回错误并累计失败计数
         if (attempt >= maxAttempts) {
+          // 传输类失败（挂死/超时/断连）触发后台通道重检，恢复自愈能力；
+          // 不阻塞本次失败的返回
+          unawaited(
+            apiController.maybeFailoverOnRequestError(
+              error: lastError,
+              endpoint: endpoint,
+            ),
+          );
           if (showNetworkIssueOnFailure) {
             _onRequestFailed();
           }

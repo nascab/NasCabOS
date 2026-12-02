@@ -1,5 +1,15 @@
 const { P2P_PROXY_MAX_REQ_BODY_BYTES, P2P_PROXY_REQ_TIMEOUT_MS, P2P_PROXY_MAX_PENDING_REQ, P2P_PROXY_MAX_PENDING_STREAMS, P2P_PROXY_MAX_CONCURRENT } = require('./constants');
 
+// 日志限频：worker 线程的 console.log 是同步 stdout IPC，高频会阻塞事件循环，
+// 拖慢 api 请求/控制帧的处理。全局最多每秒一条，超出直接丢弃。
+let _p2pLastLogMs = 0;
+const p2pLog = (...args) => {
+  const now = Date.now();
+  if (now - _p2pLastLogMs < 1000) return;
+  _p2pLastLogMs = now;
+  console.log(...args);
+};
+
 function attachDataChannel({ sessionId, dc, pc, webrtcManager, proxyPendingStore, localExpressProxy, wsImpl }) {
   const sid = sessionId == null ? '' : String(sessionId);
   if (!sid || !dc) return;
@@ -632,7 +642,7 @@ function attachDataChannel({ sessionId, dc, pc, webrtcManager, proxyPendingStore
   };
 
   const sendResSmall = ({ id, status, headers, bodyBuf, bodyText }) => {
-    console.log(`[P2pConnectWorker] ${prefix}:res small id=${id} status=${status} body=${bodyText != null ? bodyText.length : bodyBuf ? bodyBuf.length : 0}`);
+    p2pLog(`[P2pConnectWorker] ${prefix}:res small id=${id} status=${status} body=${bodyText != null ? bodyText.length : bodyBuf ? bodyBuf.length : 0}`);
     const buf = bodyBuf && Buffer.isBuffer(bodyBuf) ? bodyBuf : bodyText != null ? Buffer.from(String(bodyText), 'utf8') : Buffer.alloc(0);
     return Promise.resolve()
       .then(async () => {
@@ -644,7 +654,7 @@ function attachDataChannel({ sessionId, dc, pc, webrtcManager, proxyPendingStore
   const sendResChunked = ({ id, status, headers, bodyBuf, originalLength }) => {
     const total = bodyBuf ? bodyBuf.length : 0;
     const rawLen = Number.isFinite(originalLength) && originalLength >= 0 ? originalLength : total;
-    console.log(`[P2pConnectWorker] ${prefix}:res chunked begin id=${id} status=${status} total=${total}`);
+    p2pLog(`[P2pConnectWorker] ${prefix}:res chunked begin id=${id} status=${status} total=${total} t=${Date.now()}`);
     return Promise.resolve()
       .then(async () => {
         if (
@@ -656,7 +666,7 @@ function attachDataChannel({ sessionId, dc, pc, webrtcManager, proxyPendingStore
             length: rawLen,
           }))
         ) {
-          console.log(`[P2pConnectWorker] ${prefix}:res chunked begin send failed id=${id} state=${dc ? dc.readyState : 'null'}`);
+          p2pLog(`[P2pConnectWorker] ${prefix}:res chunked begin send failed id=${id} state=${dc ? dc.readyState : 'null'}`);
           return false;
         }
         const tkChunk = webrtcManager.getTransportKind(sid) || '';
@@ -671,7 +681,7 @@ function attachDataChannel({ sessionId, dc, pc, webrtcManager, proxyPendingStore
         }
         const okEnd = await sendMessage({ type: `${prefix}:res:end`, id });
         if (!okEnd) {
-          console.log(`[P2pConnectWorker] ${prefix}:res chunked end send failed id=${id} state=${dc ? dc.readyState : 'null'}`);
+          p2pLog(`[P2pConnectWorker] ${prefix}:res chunked end send failed id=${id} state=${dc ? dc.readyState : 'null'}`);
         }
         return okEnd;
       })
@@ -697,13 +707,15 @@ function attachDataChannel({ sessionId, dc, pc, webrtcManager, proxyPendingStore
 
         const tk = webrtcManager.getTransportKind(sid) || '';
         const isRelay = tk === '中继';
-        const chunkSize = (() => {
+        // 每片重新评估：此前只在流启动时算一次，若启动瞬间恰有 api/file 请求在途，
+        // 整个下载会一直停在 4KB 分片（消息数放大 16 倍），竞争结束后也无法恢复
+        const chunkSizeNow = () => {
           if (hasHighPriorityContention()) return 4 * 1024;
           if (hasVideoPriorityContention()) return 6 * 1024;
           if (isRelay && prefix === 'download') return 16 * 1024;
           if (isRelay && prefix === 'upload') return 8 * 1024;
           return 64 * 1024;
-        })();
+        };
         const waitResume = () =>
           new Promise(resolve => {
             const s0 = pendingStreams.get(id);
@@ -762,7 +774,9 @@ function attachDataChannel({ sessionId, dc, pc, webrtcManager, proxyPendingStore
         };
 
         const flushCarry = async force => {
-          while (carryLen >= chunkSize || (force && carryLen > 0)) {
+          while (true) {
+            const chunkSize = chunkSizeNow();
+            if (!(carryLen >= chunkSize || (force && carryLen > 0))) break;
             if (cancelledReqIds.has(id)) {
               ended = true;
               failed = true;
@@ -826,19 +840,19 @@ function attachDataChannel({ sessionId, dc, pc, webrtcManager, proxyPendingStore
             }
             const ok = await sendResChunkBinary({ id, chunk: outPiece });
             if (!ok) {
-              console.log(`[P2pConnectWorker] ${prefix}:res stream send_failed id=${id} piece=${outPiece.length} state=${dc ? dc.readyState : 'null'}`);
+              p2pLog(`[P2pConnectWorker] ${prefix}:res stream send_failed id=${id} piece=${outPiece.length} state=${dc ? dc.readyState : 'null'}`);
               throw new Error('send_failed');
             }
             sentBytes += piece.length;
             sentWireBytes += outPiece.length;
             sentChunks += 1;
             if (sentChunks === 1) {
-              console.log(`[P2pConnectWorker] ${prefix}:res stream firstChunk id=${id} bytes=${outPiece.length}`);
+              p2pLog(`[P2pConnectWorker] ${prefix}:res stream firstChunk id=${id} bytes=${outPiece.length}`);
             }
             const now = Date.now();
             if (now - lastLogAt >= 3000) {
               lastLogAt = now;
-              console.log(
+              p2pLog(
                 `[P2pConnectWorker] ${prefix}:res stream progress id=${id} sent=${sentBytes}/${total || '?'} wire=${sentWireBytes} chunks=${sentChunks} paused=${cur2 && cur2.paused ? 1 : 0} inflight=${cur2 ? Number(cur2.inflightBytes) || 0 : 0} win=${cur2 ? Number(cur2.windowBytes) || 0 : 0}`
               );
             }
@@ -911,7 +925,7 @@ function attachDataChannel({ sessionId, dc, pc, webrtcManager, proxyPendingStore
               ended = true;
               failed = true;
             });
-          console.log(`[P2pConnectWorker] ${prefix}:res stream end id=${id} sent=${sentBytes}/${total || '?'} chunks=${sentChunks} durMs=${Date.now() - startedAt}`);
+          p2pLog(`[P2pConnectWorker] ${prefix}:res stream end id=${id} sent=${sentBytes}/${total || '?'} chunks=${sentChunks} durMs=${Date.now() - startedAt}`);
         };
 
         const onError = err => {
@@ -923,7 +937,7 @@ function attachDataChannel({ sessionId, dc, pc, webrtcManager, proxyPendingStore
           const inflight = cur ? Number(cur.inflightBytes) || 0 : 0;
           const win = cur ? Number(cur.windowBytes) || 0 : 0;
           const aborted = cur && cur.abortController && cur.abortController.signal && cur.abortController.signal.aborted ? 1 : 0;
-          console.log(
+          p2pLog(
             `[P2pConnectWorker] ${prefix}:res stream error id=${id} err=${em}${ec ? ` code=${ec}` : ''} aborted=${aborted} paused=${paused} inflight=${inflight} win=${win} sent=${sentBytes}/${total || '?'} chunks=${sentChunks} durMs=${Date.now() - startedAt}`
           );
         };
@@ -962,7 +976,7 @@ function attachDataChannel({ sessionId, dc, pc, webrtcManager, proxyPendingStore
         try {
           stream.removeListener('data', onData);
         } catch (_) {}
-        console.log(`[P2pConnectWorker] ${prefix}:res stream done id=${id} ok=${okFinal ? 1 : 0} sent=${sentBytes}/${total || '?'} chunks=${sentChunks} durMs=${Date.now() - startedAt}`);
+        p2pLog(`[P2pConnectWorker] ${prefix}:res stream done id=${id} ok=${okFinal ? 1 : 0} sent=${sentBytes}/${total || '?'} chunks=${sentChunks} durMs=${Date.now() - startedAt}`);
         return okFinal;
       })
       .catch(() => false);
@@ -1014,7 +1028,7 @@ function attachDataChannel({ sessionId, dc, pc, webrtcManager, proxyPendingStore
       return;
     }
     const tk = webrtcManager.getTransportKind(sid) || '未知';
-    console.log(`[P2pConnectWorker] P2P 转发请求 sid=${sid} 通道=${prefix} 传输=${tk} ${String(method || 'GET').toUpperCase()} ${String(path.slice(0, 10) || '')}`);
+    p2pLog(`[P2pConnectWorker] P2P 转发请求 sid=${sid} 通道=${prefix} 传输=${tk} ${String(method || 'GET').toUpperCase()} ${String(path.slice(0, 10) || '')} t=${Date.now()}`);
     const inFlightAbort = typeof AbortController !== 'undefined' ? new AbortController() : null;
     if (inFlightAbort) pendingInFlightReqs.set(id, inFlightAbort);
     const clientIp = webrtcManager.getSessionRemoteAddress ? webrtcManager.getSessionRemoteAddress(sid) : '';
@@ -1053,7 +1067,10 @@ function attachDataChannel({ sessionId, dc, pc, webrtcManager, proxyPendingStore
     const abortController = res.abortController || null;
     if (id && (abortController || stream)) {
       const isRelay = tk === '中继';
-      const win = prefix === 'download' ? (isRelay ? 512 * 1024 : 4 * 1024 * 1024) : isRelay ? 1024 * 1024 : 4 * 1024 * 1024;
+      // download 在途窗口：所有 DC 共用一条 SCTP 关联且 node-datachannel 发送队列为跨通道
+      // FIFO，api 响应帧只能排在已入队的下载块之后。窗口越大，下载期间 api 的队头阻塞
+      // 越久；客户端已同比加密 ACK 节拍，吞吐上限不降（窗口 / ACK 间隔）
+      const win = prefix === 'download' ? (isRelay ? 256 * 1024 : 1024 * 1024) : isRelay ? 1024 * 1024 : 4 * 1024 * 1024;
       pendingStreams.set(id, {
         abortController,
         stream,
@@ -1149,7 +1166,7 @@ function attachDataChannel({ sessionId, dc, pc, webrtcManager, proxyPendingStore
             st.chunks.push(payload);
             st.encodedLength += delta;
             if (st.chunks.length % 64 === 0) {
-              console.log(`[P2pConnectWorker] ${prefix}:req:chunk(bin) id=${id} chunks=${st.chunks.length} bytes=${st.encodedLength}`);
+              p2pLog(`[P2pConnectWorker] ${prefix}:req:chunk(bin) id=${id} chunks=${st.chunks.length} bytes=${st.encodedLength}`);
             }
           }
         }
@@ -1173,7 +1190,14 @@ function attachDataChannel({ sessionId, dc, pc, webrtcManager, proxyPendingStore
         return;
       }
     }
-    console.log(`[P2pConnectWorker] onMessage: ${type} clientIp=${webrtcManager.getSessionRemoteAddress ? webrtcManager.getSessionRemoteAddress(sid) : ''}`);
+    if (
+      type !== `${prefix}:ack` &&
+      type !== `${prefix}:flow` &&
+      type !== `${prefix}:ping` &&
+      type !== `${prefix}:pong`
+    ) {
+      p2pLog(`[P2pConnectWorker] onMessage: ${type} clientIp=${webrtcManager.getSessionRemoteAddress ? webrtcManager.getSessionRemoteAddress(sid) : ''}`);
+    }
     if (type === `${prefix}:req:begin`) {
       const id = msg.id ? String(msg.id) : '';
       if (!id) return;
@@ -1185,7 +1209,7 @@ function attachDataChannel({ sessionId, dc, pc, webrtcManager, proxyPendingStore
       const path = msg.path ? String(msg.path) : '';
       const headers = msg.headers && typeof msg.headers === 'object' ? msg.headers : {};
       const rawLength = Number.isFinite(msg.length) ? Number(msg.length) : 0;
-      console.log(`[P2pConnectWorker] ${prefix}:req:begin id=${id} method=${method} path=${path.slice(0, 10)} headers=${Object.keys(headers).length}`);
+      p2pLog(`[P2pConnectWorker] ${prefix}:req:begin id=${id} method=${method} path=${path.slice(0, 10)} headers=${Object.keys(headers).length}`);
       const timeoutId = setTimeout(() => {
         if (!pendingReqBodies.has(id)) return;
         dropPendingReq(id, 408, 'request_timeout');
@@ -1211,7 +1235,7 @@ function attachDataChannel({ sessionId, dc, pc, webrtcManager, proxyPendingStore
         if (st.timeoutId) clearTimeout(st.timeoutId);
       } catch (_) {}
       const encodedBodyBuf = st.chunks.length ? Buffer.concat(st.chunks) : null;
-      console.log(`[P2pConnectWorker] ${prefix}:req:end id=${id} bytes=${encodedBodyBuf ? encodedBodyBuf.length : st.encodedLength || 0}`);
+      p2pLog(`[P2pConnectWorker] ${prefix}:req:end id=${id} bytes=${encodedBodyBuf ? encodedBodyBuf.length : st.encodedLength || 0}`);
       runProxy(async () => {
         try {
           const bodyBuf = encodedBodyBuf;
@@ -1223,7 +1247,7 @@ function attachDataChannel({ sessionId, dc, pc, webrtcManager, proxyPendingStore
             bodyBufOverride: bodyBuf,
           });
         } catch (err) {
-          console.log(`[P2pConnectWorker] ${prefix}:req:end error id=${id} err=${err ? err.message || err : 'unknown'}`);
+          p2pLog(`[P2pConnectWorker] ${prefix}:req:end error id=${id} err=${err ? err.message || err : 'unknown'}`);
           sendResSmall({ id, status: 502, headers: { 'content-type': 'application/json' }, bodyText: '{"code":-1,"message":"bad_gateway"}' });
         }
       });
@@ -1252,7 +1276,7 @@ function attachDataChannel({ sessionId, dc, pc, webrtcManager, proxyPendingStore
       }
       const st = pendingStreams.get(id);
       pendingStreams.delete(id);
-      console.log(
+      p2pLog(
         `[P2pConnectWorker] 客户端取消请求 sid=${sid} 通道=${prefix} id=${id} hadReq=${!!stReq} hadStream=${!!st} hadInFlight=${!!inFlightAbort} paused=${st && st.paused ? 1 : 0} inflight=${st ? Number(st.inflightBytes) || 0 : 0}`
       );
       if (st) {
@@ -1278,7 +1302,7 @@ function attachDataChannel({ sessionId, dc, pc, webrtcManager, proxyPendingStore
       cancelledReqIds.add(id);
       const st = pendingStreams.get(id);
       pendingStreams.delete(id);
-      console.log(
+      p2pLog(
         `[P2pConnectWorker] 客户端取消 sid=${sid} 通道=${prefix} id=${id} paused=${st && st.paused ? 1 : 0} inflight=${st ? Number(st.inflightBytes) || 0 : 0} win=${st ? Number(st.windowBytes) || 0 : 0}`
       );
       if (st) {
@@ -1313,7 +1337,7 @@ function attachDataChannel({ sessionId, dc, pc, webrtcManager, proxyPendingStore
       if (!st) return;
       if (action === 'pause') {
         st.paused = true;
-        console.log(`[P2pConnectWorker] 客户端暂停读取 sid=${sid} 通道=${prefix} id=${id}`);
+        p2pLog(`[P2pConnectWorker] 客户端暂停读取 sid=${sid} 通道=${prefix} id=${id}`);
         try {
           if (st.stream && typeof st.stream.pause === 'function') st.stream.pause();
         } catch (_) {}
@@ -1321,7 +1345,7 @@ function attachDataChannel({ sessionId, dc, pc, webrtcManager, proxyPendingStore
       }
       if (action === 'resume') {
         st.paused = false;
-        console.log(`[P2pConnectWorker] 客户端恢复读取 sid=${sid} 通道=${prefix} id=${id}`);
+        p2pLog(`[P2pConnectWorker] 客户端恢复读取 sid=${sid} 通道=${prefix} id=${id}`);
         try {
           if (st.stream && typeof st.stream.resume === 'function') st.stream.resume();
         } catch (_) {}
@@ -1343,7 +1367,7 @@ function attachDataChannel({ sessionId, dc, pc, webrtcManager, proxyPendingStore
       if (!st) return;
       if (!st._ackLogged) {
         st._ackLogged = true;
-        console.log(`[P2pConnectWorker] 收到客户端 ACK sid=${sid} 通道=${prefix} id=${id}`);
+        p2pLog(`[P2pConnectWorker] 收到客户端 ACK sid=${sid} 通道=${prefix} id=${id}`);
       }
       st.inflightBytes = Math.max(0, (Number(st.inflightBytes) || 0) - delta);
       const waiters = Array.isArray(st.creditWaiters) ? st.creditWaiters.splice(0, st.creditWaiters.length) : [];
@@ -1448,19 +1472,19 @@ function attachDataChannel({ sessionId, dc, pc, webrtcManager, proxyPendingStore
     if (type !== `${prefix}:req`) return;
     const id = msg.id ? String(msg.id) : '';
     if (!id) return;
-    console.log(`[P2pConnectWorker] ${prefix}:req id=${id} method=${msg.method} path=${msg.path}`);
+    p2pLog(`[P2pConnectWorker] ${prefix}:req id=${id} method=${msg.method} path=${msg.path}`);
     runProxy(async () => {
       try {
         await proxyAndReply({ id, method: msg.method, path: msg.path, headers: msg.headers });
       } catch (err) {
-        console.log(`[P2pConnectWorker] ${prefix}:req error id=${id} err=${err ? err.message || err : 'unknown'}`);
+        p2pLog(`[P2pConnectWorker] ${prefix}:req error id=${id} err=${err ? err.message || err : 'unknown'}`);
         sendResSmall({ id, status: 502, headers: { 'content-type': 'application/json' }, bodyText: '{"code":-1,"message":"bad_gateway"}' });
       }
     });
   };
 
   const onOpen = () => {
-    console.log(`[P2pConnectWorker] dc open sid=${sid} label=${label}`);
+    p2pLog(`[P2pConnectWorker] dc open sid=${sid} label=${label}`);
     sendMessage({
       type: `${prefix}:ready`,
       features: {
@@ -1470,7 +1494,7 @@ function attachDataChannel({ sessionId, dc, pc, webrtcManager, proxyPendingStore
   };
 
   const onClose = () => {
-    console.log(`[P2pConnectWorker] dc close sid=${sid} label=${label}`);
+    p2pLog(`[P2pConnectWorker] dc close sid=${sid} label=${label}`);
     dcClosedForSend = true;
     sendQueue.length = 0;
     proxyPendingQueue.length = 0;

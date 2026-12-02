@@ -58,7 +58,10 @@ Uint8List _encodeString(String s) {
   int offset = v.$2;
   final end = offset + len;
   if (end > buf.length) return null;
-  final str = len == 0 ? '' : utf8.decode(buf.sublist(offset, end));
+  // 零拷贝视图：utf8.decode 直接读取原缓冲，不再复制字节段
+  final str = len == 0
+      ? ''
+      : utf8.decode(Uint8List.sublistView(buf, offset, end));
   return (str, end);
 }
 

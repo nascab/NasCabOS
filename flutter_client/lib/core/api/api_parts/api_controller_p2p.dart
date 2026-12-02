@@ -90,11 +90,11 @@ extension ApiControllerP2p on ApiController {
 
     final nowMs = DateTime.now().millisecondsSinceEpoch;
     if (nowMs - _p2pLastAutoSwitchAttemptAtMs < 20000) return;
-    _p2pLastAutoSwitchAttemptAtMs = nowMs;
 
-    // 有 in-flight 请求时跳过，避免中断正在进行的 API 调用
-    // 下一次定期探测（60s 后）或网络变化时会再次触发
+    // 有 in-flight 请求时跳过，避免中断正在进行的 API 调用。
+    // 跳过时尚未真正尝试，不写入节流时间戳，否则会被周期性请求持续跳过
     if (_anyP2pRtcHasPendingRequests()) return;
+    _p2pLastAutoSwitchAttemptAtMs = nowMs;
 
     final code = _p2pPairCode.trim().isNotEmpty
         ? _p2pPairCode.trim()
@@ -110,9 +110,15 @@ extension ApiControllerP2p on ApiController {
         resetReconnectAttempts: false,
       ).timeout(const Duration(seconds: 25));
 
-      await Future<void>.delayed(const Duration(milliseconds: 650));
-      final stats = await getP2pTransportStats();
-      final type = (stats['type'] ?? '').trim().toLowerCase();
+      // selected pair 可能尚未就绪：短轮询等待，而非固定盲等 650ms
+      var type = '';
+      for (var i = 0; i < 8; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 250));
+        type = ((await getP2pTransportStats())['type'] ?? '')
+            .trim()
+            .toLowerCase();
+        if (type.isNotEmpty) break;
+      }
       if (type == 'relay' || type.isEmpty) {
         throw Exception('p2p_direct_not_available');
       }
@@ -259,10 +265,20 @@ extension ApiControllerP2p on ApiController {
     try {
       await _p2pRtc?.close().timeout(const Duration(seconds: 3));
     } catch (_) {}
+    // close 可能长达 3s：期间若有更新的建连接管（token 变化），此后的资源已归
+    // 新连接所有，不能再清，否则会清掉新连接刚建立的 WS/RTC
+    if (expectedConnectToken != null &&
+        expectedConnectToken != _p2pConnectToken) {
+      return;
+    }
     _p2pRtc = null;
     try {
       await _p2pSub?.cancel();
     } catch (_) {}
+    if (expectedConnectToken != null &&
+        expectedConnectToken != _p2pConnectToken) {
+      return;
+    }
     _p2pSub = null;
     try {
       _p2pChannel?.sink.close();
@@ -338,8 +354,8 @@ extension ApiControllerP2p on ApiController {
       final exp = attempt > 3 ? 3 : attempt;
       final baseSeconds = 15 * (1 << exp); // 15 / 30 / 60 / 120
       final clampedBase = baseSeconds > 120 ? 120 : baseSeconds;
-      final nowMs = DateTime.now().millisecondsSinceEpoch;
-      final jitterFactor = 0.8 + (nowMs % 400) / 1000.0;
+      // 真随机抖动：按墙钟取值会让同一时刻失败的大量设备得到相同退避
+      final jitterFactor = 0.8 + _p2pJitterRandom.nextDouble() * 0.4;
       var seconds = (clampedBase * jitterFactor).round();
       if (seconds < 15) seconds = 15;
       return seconds;
@@ -349,8 +365,7 @@ extension ApiControllerP2p on ApiController {
     final exp = attempt > 5 ? 5 : attempt;
     final baseSeconds = 2 * (1 << exp);
     final clampedBase = baseSeconds > 30 ? 30 : baseSeconds;
-    final nowMs = DateTime.now().millisecondsSinceEpoch;
-    final jitterFactor = 0.8 + (nowMs % 400) / 1000.0;
+    final jitterFactor = 0.8 + _p2pJitterRandom.nextDouble() * 0.4;
     var seconds = (clampedBase * jitterFactor).round();
     if (seconds < 1) seconds = 1;
     return seconds;
@@ -571,9 +586,26 @@ extension ApiControllerP2p on ApiController {
       _p2pPairCode = code;
       setBaseUrl(ApiController.p2pBaseUrl);
 
+      // 半开连接（NAT 静默丢映射/对端断电）不会触发 WS onDone/onError，此前只能
+      // 等请求超时才暴露。心跳定时器据此判定：超过 _p2pWsPongTimeoutMs 未收到
+      // pong 即视为断连，走统一重连链
+      _p2pLastPongAtMs = DateTime.now().millisecondsSinceEpoch;
       _p2pWsHeartbeatTimer ??= Timer.periodic(const Duration(seconds: 15), (_) {
         final ch = _p2pChannel;
         if (ch == null) return;
+        final nowMs = DateTime.now().millisecondsSinceEpoch;
+        if (nowMs - _p2pLastPongAtMs > ApiController._p2pWsPongTimeoutMs) {
+          print(
+            '🔴 [P2pHeartbeat] 信令心跳超时（${nowMs - _p2pLastPongAtMs}ms 未收到 pong），判定链路断开',
+          );
+          unawaited(
+            _handleP2pConnectionLost(
+              connectToken,
+              Exception('p2p_ws_pong_timeout'),
+            ),
+          );
+          return;
+        }
         try {
           final bytes = encodeSignaling({
             'type': 'ping',
@@ -674,6 +706,7 @@ extension ApiControllerP2p on ApiController {
           final type = msg['type']?.toString() ?? '';
           // print('🟡 [P2pConnect] WebSocket 收到消息 type: $type');
           if (type == 'pong') {
+            _p2pLastPongAtMs = DateTime.now().millisecondsSinceEpoch;
             return;
           }
           if (type.startsWith('webrtc:')) {
@@ -698,8 +731,9 @@ extension ApiControllerP2p on ApiController {
             return;
           }
           if (type == 'session:ready') {
-            print('🟢 [P2pConnect] session:ready 收到, msg=$msg');
             final sid = msg['sessionId']?.toString() ?? '';
+            // 仅记录 sessionId：msg 内含 TURN 凭据，不应整体进日志
+            print('🟢 [P2pConnect] session:ready 收到, sessionId=$sid');
             if (sid.isNotEmpty) _p2pSessionId = sid;
             final iceRaw = msg['iceServers'];
             try {
@@ -876,11 +910,11 @@ extension ApiControllerP2p on ApiController {
             allowRelayFallback: false,
           );
         }
-        unawaited(
-          _cleanupP2p(
-            disableReconnect: false,
-            expectedConnectToken: connectToken,
-          ),
+        // 先完成清理再调度重连：unawaited 的清理可能长达 3s，期间新连接已建立，
+        // 旧清理恢复执行后会把新连接的资源清掉（与 _handleP2pConnectionLost 同范式）
+        await _cleanupP2p(
+          disableReconnect: false,
+          expectedConnectToken: connectToken,
         );
         _scheduleP2pReconnect();
         throw Exception('p2p_rtc_init_failed_$e');
@@ -894,26 +928,36 @@ extension ApiControllerP2p on ApiController {
       _p2pActiveIcePreference = _p2pIcePreference;
       _p2pLastConnectError = null;
 
-      unawaited(
-        Future.delayed(const Duration(milliseconds: 800), () async {
-          if (_p2pRtc != null) {
-            try {
-              final stats = await _p2pRtc!.getTransportStats();
-              final type = stats['type'] ?? '';
-              if (type == 'relay') {
-                _p2pTransportKind = P2pTransportKind.relay;
-                _bumpConnectChannelRevision();
-                // 中继确认后主动调度直连升级探测：NetMonitor 等触发点可能在
-                // 统计确认前检查（kind 尚为 unknown）而漏触发，导致长期滞留中继
-                scheduleP2pDirectUpgrade();
-              } else if (type == 'host' || type == 'srflx' || type == 'prflx') {
-                _p2pTransportKind = P2pTransportKind.direct;
-                _bumpConnectChannelRevision();
-              }
-            } catch (_) {}
+      final connectedRtc = _p2pRtc;
+      unawaited(() async {
+        // 连接成功后 selected pair 可能尚未就绪：短轮询等待，而非固定盲等 800ms
+        var type = '';
+        for (var i = 0; i < 8; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 250));
+          // 这段时间内连接可能已被替换（重连/升级）：旧结果不得写到新连接上
+          if (!isCurrentConnectToken() || !identical(_p2pRtc, connectedRtc)) {
+            return;
           }
-        }),
-      );
+          try {
+            final stats = await getP2pTransportStats();
+            type = (stats['type'] ?? '').trim().toLowerCase();
+          } catch (_) {}
+          if (type.isNotEmpty) break;
+        }
+        if (!isCurrentConnectToken() || !identical(_p2pRtc, connectedRtc)) {
+          return;
+        }
+        if (type == 'relay') {
+          _p2pTransportKind = P2pTransportKind.relay;
+          _bumpConnectChannelRevision();
+          // 中继确认后主动调度直连升级探测：NetMonitor 等触发点可能在
+          // 统计确认前检查（kind 尚为 unknown）而漏触发，导致长期滞留中继
+          scheduleP2pDirectUpgrade();
+        } else if (type == 'host' || type == 'srflx' || type == 'prflx') {
+          _p2pTransportKind = P2pTransportKind.direct;
+          _bumpConnectChannelRevision();
+        }
+      }());
 
       try {
         CacheManager().setString(CacheKeys.p2pLastPairCode, code);
@@ -1123,28 +1167,14 @@ extension ApiControllerP2p on ApiController {
       );
     }
 
-    if (!skipReconnect && !isP2pReady) {
-      await ensureP2pConnected(timeout: const Duration(seconds: 15));
-    }
-
     P2pApiResponse res;
     try {
       res = await sendOnce();
-    } catch (e) {
+    } catch (e, st) {
       if (!skipReconnect &&
           _isP2pReconnectableError(e) &&
           !_isMainP2pConnectionAlive()) {
-        if (_p2pReconnectInFlight != null) {
-          rethrow;
-        }
-        final ok = await _forceReconnectP2p(
-          timeout: const Duration(seconds: 15),
-        );
-        if (ok) {
-          res = await sendOnce();
-        } else {
-          rethrow;
-        }
+        res = await _retryAfterP2pReconnect(sendOnce, e, st);
       } else {
         rethrow;
       }
@@ -1157,6 +1187,21 @@ extension ApiControllerP2p on ApiController {
       headers: res.headers,
       request: request,
     );
+  }
+
+  /// P2P 可重连错误且主连接已死时的统一重试：已有重连在途则等待其完成后重试
+  /// 一次（避免直接抛错把重试压力推给上层），否则发起重连再重试。
+  Future<P2pApiResponse> _retryAfterP2pReconnect(
+    Future<P2pApiResponse> Function() sendOnce,
+    Object error,
+    StackTrace stackTrace,
+  ) async {
+    final inFlight = _p2pReconnectInFlight;
+    final ok = inFlight != null
+        ? await inFlight
+        : await _forceReconnectP2p(timeout: const Duration(seconds: 15));
+    if (!ok) Error.throwWithStackTrace(error, stackTrace);
+    return sendOnce();
   }
 
   Future<http.StreamedResponse> sendP2pRequestOnChannel(
@@ -1191,28 +1236,14 @@ extension ApiControllerP2p on ApiController {
       );
     }
 
-    if (!skipReconnect && !isP2pReady) {
-      await ensureP2pConnected(timeout: const Duration(seconds: 15));
-    }
-
     P2pApiResponse res;
     try {
       res = await sendOnce();
-    } catch (e) {
+    } catch (e, st) {
       if (!skipReconnect &&
           _isP2pReconnectableError(e) &&
           !_isMainP2pConnectionAlive()) {
-        if (_p2pReconnectInFlight != null) {
-          rethrow;
-        }
-        final ok = await _forceReconnectP2p(
-          timeout: const Duration(seconds: 15),
-        );
-        if (ok) {
-          res = await sendOnce();
-        } else {
-          rethrow;
-        }
+        res = await _retryAfterP2pReconnect(sendOnce, e, st);
       } else {
         rethrow;
       }
@@ -1257,45 +1288,41 @@ extension ApiControllerP2p on ApiController {
       );
     }
 
-    if (!skipReconnect && !isP2pReady) {
-      await ensureP2pConnected(timeout: const Duration(seconds: 15));
-    }
+    P2pStreamedResponse wrap(P2pApiStreamResponse res) => P2pStreamedResponse(
+      status: res.status,
+      headers: res.headers,
+      stream: res.stream,
+      cancel: res.cancel,
+    );
 
     try {
-      final res = await sendOnce();
-      return P2pStreamedResponse(
-        status: res.status,
-        headers: res.headers,
-        stream: res.stream,
-        cancel: res.cancel,
-      );
-    } catch (e) {
-      if (!skipReconnect &&
-          _isP2pReconnectableError(e) &&
-          !_isMainP2pConnectionAlive()) {
-        if (_p2pReconnectInFlight != null) {
-          rethrow;
-        }
-        final ok = await _forceReconnectP2p(
-          timeout: const Duration(seconds: 15),
-        );
-        if (ok) {
-          final res = await sendOnce();
-          return P2pStreamedResponse(
-            status: res.status,
-            headers: res.headers,
-            stream: res.stream,
-            cancel: res.cancel,
-          );
-        }
+      return wrap(await sendOnce());
+    } catch (e, st) {
+      if (skipReconnect ||
+          !_isP2pReconnectableError(e) ||
+          _isMainP2pConnectionAlive()) {
+        rethrow;
       }
-      final streamed = await sendP2pRequest(request, timeout: timeout);
-      return P2pStreamedResponse(
-        status: streamed.statusCode,
-        headers: streamed.headers,
-        stream: streamed.stream.map((e) => Uint8List.fromList(e)),
-        cancel: () {},
-      );
+      final inFlight = _p2pReconnectInFlight;
+      final ok = inFlight != null
+          ? await inFlight
+          : await _forceReconnectP2p(timeout: const Duration(seconds: 15));
+      if (ok) return wrap(await sendOnce());
+
+      // 仅 api/file 通道（小响应）保留整包兜底；download/upload/video 的大文件
+      // 整包读入内存可能 OOM，直接上抛由调用方按自身策略重试。非 http.Request
+      // 已在上方 finalize，无法再次发送。
+      if (effectiveChannel == P2pRtcChannel.api ||
+          effectiveChannel == P2pRtcChannel.file) {
+        final streamed = await sendP2pRequest(request, timeout: timeout);
+        return P2pStreamedResponse(
+          status: streamed.statusCode,
+          headers: streamed.headers,
+          stream: streamed.stream.map((e) => Uint8List.fromList(e)),
+          cancel: () {},
+        );
+      }
+      Error.throwWithStackTrace(e, st);
     }
   }
 
@@ -1353,7 +1380,7 @@ extension ApiControllerP2p on ApiController {
           .post(uri, headers: headers, body: jsonEncode(body))
           .timeout(const Duration(seconds: 10));
       print('🟢 [P2pSession] 响应状态码: ${res.statusCode}');
-      print('🟢 [P2pSession] 响应体: ${res.body}');
+      // 响应体含 TURN 凭据，不整体进日志
       if (res.statusCode < 200 || res.statusCode >= 300) {
         throw Exception('pair_session_http_${res.statusCode}');
       }
@@ -1363,15 +1390,15 @@ extension ApiControllerP2p on ApiController {
       }
       final dataRaw = decoded['data'];
       if (dataRaw is Map<String, dynamic>) {
-        print('🟢 [P2pSession] 返回 data: $dataRaw');
+        print('🟢 [P2pSession] 返回 data 字段: ${dataRaw.keys.toList()}');
         return dataRaw;
       }
       if (dataRaw is Map) {
         final result = Map<String, dynamic>.from(dataRaw);
-        print('🟢 [P2pSession] 返回 data (converted): $result');
+        print('🟢 [P2pSession] 返回 data 字段 (converted): ${result.keys.toList()}');
         return result;
       }
-      print('🟢 [P2pSession] 返回 decoded: $decoded');
+      print('🟢 [P2pSession] 返回 decoded 字段: ${decoded.keys.toList()}');
       return decoded;
     } catch (e) {
       print('🔴 [P2pSession] 创建会话失败: $e');

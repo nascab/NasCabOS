@@ -452,12 +452,16 @@ class _TimelineBodyState extends State<_TimelineBody> {
                     ? Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          Text(
-                            _cursorDate,
-                            style: TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w700,
-                              color: Get.theme.textTheme.bodyMedium?.color,
+                          Flexible(
+                            child: Text(
+                              _cursorDate,
+                              maxLines: 1,
+                              overflow: TextOverflow.clip,
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
+                                color: Get.theme.textTheme.bodyMedium?.color,
+                              ),
                             ),
                           ),
                           const SizedBox(width: 6),
