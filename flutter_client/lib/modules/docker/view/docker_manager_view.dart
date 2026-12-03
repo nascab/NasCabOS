@@ -1,9 +1,9 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 import '../../../core/theme/custom_colors.dart';
+import '../../../utils/clipboard_util.dart';
 import '../../../utils/dialog_util.dart';
 import '../../../utils/device_utils.dart';
 import '../../../utils/toast_util.dart';

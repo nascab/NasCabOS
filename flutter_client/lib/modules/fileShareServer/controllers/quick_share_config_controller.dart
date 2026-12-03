@@ -1,11 +1,12 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:encrypt/encrypt.dart' as encrypt;
-import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 import '../../../core/api/api_controller.dart';
 import '../../../core/languages/language_service.dart';
+import '../../../utils/clipboard_util.dart';
 import '../../../utils/dialog_util.dart';
 import '../../../utils/toast_util.dart';
 import '../service/quick_share_api_service.dart';
@@ -107,12 +108,8 @@ class QuickShareConfigController extends GetxController {
   }
 
   Future<void> copyText(String text) async {
-    try {
-      await Clipboard.setData(ClipboardData(text: text));
-      ToastUtil.show('quick_share_copied'.tr);
-    } catch (_) {
-      ToastUtil.show('operation_failed'.tr);
-    }
+    final ok = await ClipboardUtil.copyText(text);
+    ToastUtil.show(ok ? 'quick_share_copied'.tr : 'operation_failed'.tr);
   }
 
   Future<bool> createShare({

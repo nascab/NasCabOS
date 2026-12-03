@@ -782,8 +782,10 @@ Future<void> _showLogsDialog(
                             : item.toString(),
                       )
                       .join('\n');
-                  await Clipboard.setData(ClipboardData(text: text));
-                  ToastUtil.show('docker_logs_copied'.tr);
+                  final ok = await ClipboardUtil.copyText(text);
+                  ToastUtil.show(
+                    ok ? 'docker_logs_copied'.tr : 'operation_failed'.tr,
+                  );
                 },
                 child: Text('copy'.tr),
               ),

@@ -209,6 +209,6 @@ String _formatTaskLogLine(Map<String, dynamic> item) {
 }
 
 Future<void> _copyText(String text) async {
-  await Clipboard.setData(ClipboardData(text: text));
-  ToastUtil.show('docker_logs_copied'.tr);
+  final ok = await ClipboardUtil.copyText(text);
+  ToastUtil.show(ok ? 'docker_logs_copied'.tr : 'operation_failed'.tr);
 }

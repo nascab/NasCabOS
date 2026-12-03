@@ -1,9 +1,9 @@
 import 'package:NasCabOS/modules/base/components.dart';
 import 'package:NasCabOS/modules/base/components/custom_outlined_button.dart';
+import 'package:NasCabOS/utils/clipboard_util.dart';
 import 'package:NasCabOS/utils/dialog_util.dart';
 import 'package:NasCabOS/utils/toast_util.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 
 import '../../../base/components/custom_glass_card.dart';
@@ -313,12 +313,13 @@ class _LoggedInCard extends StatelessWidget {
                     ),
                     const SizedBox(height: 4),
                     GestureDetector(
-                      onTap: () {
+                      onTap: () async {
                         final id = user['id']?.toString() ?? '';
-                        if (id.isNotEmpty) {
-                          Clipboard.setData(ClipboardData(text: id));
-                          ToastUtil.show('copied'.tr);
-                        }
+                        if (id.isEmpty) return;
+                        final ok = await ClipboardUtil.copyText(id);
+                        ToastUtil.show(
+                          ok ? 'copied'.tr : 'operation_failed'.tr,
+                        );
                       },
                       child: Row(
                         children: [

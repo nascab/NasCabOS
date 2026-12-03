@@ -1,5 +1,6 @@
+import 'package:NasCabOS/utils/clipboard_util.dart';
+import 'package:NasCabOS/utils/toast_util.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 import '../../../base/components/custom_container.dart';
 import '../../../base/components/custom_glass_card.dart';
@@ -117,8 +118,12 @@ class ServiceContactUsView extends StatelessWidget {
     );
   }
 
-  void _copyEmail(String email) {
-    Clipboard.setData(ClipboardData(text: email));
+  Future<void> _copyEmail(String email) async {
+    final ok = await ClipboardUtil.copyText(email);
+    if (!ok) {
+      ToastUtil.show('operation_failed'.tr);
+      return;
+    }
     Get.snackbar(
       'service_contact_us_email_copied'.tr,
       email,

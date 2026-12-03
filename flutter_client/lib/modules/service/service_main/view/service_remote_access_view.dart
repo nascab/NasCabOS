@@ -7,6 +7,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../controller/service_main_controller.dart';
 import '../../../base/components/custom_glass_card.dart';
+import '../../../../utils/clipboard_util.dart';
 import '../../../../utils/dialog_util.dart';
 import '../../../../utils/toast_util.dart';
 import '../../../../core/config/nascab_endpoints.dart';
@@ -635,12 +636,13 @@ class _ServiceRemoteAccessViewState extends State<ServiceRemoteAccessView> {
                                         tooltip: 'copy'.tr,
                                         onPressed: pairCode.isNotEmpty
                                             ? () async {
-                                                await Clipboard.setData(
-                                                  ClipboardData(text: pairCode),
-                                                );
+                                                final ok = await ClipboardUtil
+                                                    .copyText(pairCode);
                                                 ToastUtil.show(
-                                                  'service_remote_access_copied'
-                                                      .tr,
+                                                  ok
+                                                      ? 'service_remote_access_copied'
+                                                            .tr
+                                                      : 'operation_failed'.tr,
                                                 );
                                               }
                                             : null,

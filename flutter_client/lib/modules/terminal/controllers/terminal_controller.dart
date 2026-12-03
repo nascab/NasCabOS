@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:get/get.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
@@ -13,6 +12,7 @@ import '../../../core/web/local_kv_store_stub.dart'
     if (dart.library.html) '../../../core/web/local_kv_store_web.dart';
 import '../../files/service/file_ws_channel_factory_stub.dart'
     if (dart.library.io) '../../files/service/file_ws_channel_factory_io.dart';
+import '../../../utils/clipboard_util.dart';
 import '../../../utils/toast_util.dart';
 import '../../../utils/user_agent_util.dart';
 
@@ -150,15 +150,18 @@ class TerminalController extends GetxController {
     if (selection == null) return;
     final text = terminal.buffer.getText(selection);
     if (text.isEmpty) return;
-    await Clipboard.setData(ClipboardData(text: text));
+    final ok = await ClipboardUtil.copyText(text);
+    if (!ok) {
+      ToastUtil.show('operation_failed'.tr);
+      return;
+    }
     uiController.clearSelection();
     ToastUtil.show('quick_share_copied'.tr);
   }
 
   /// 读取系统剪贴板文本并粘贴到终端
   Future<void> pasteClipboard() async {
-    final data = await Clipboard.getData(Clipboard.kTextPlain);
-    final text = data?.text;
+    final text = await ClipboardUtil.readText();
     if (text == null || text.isEmpty) return;
     terminal.paste(text);
   }

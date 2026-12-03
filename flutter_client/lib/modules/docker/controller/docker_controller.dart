@@ -1,9 +1,9 @@
 import 'dart:async';
 import 'package:flutter/widgets.dart';
-import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 import '../../../core/api/api_controller.dart';
 import '../../../core/api/base_api_service.dart';
+import '../../../utils/clipboard_util.dart';
 import '../../../utils/dialog_util.dart';
 import '../../../utils/server_version_util.dart';
 import '../../../utils/toast_util.dart';
@@ -619,8 +619,8 @@ class DockerController extends GetxController {
     String toastKey = 'docker_copy_command_success',
   }) async {
     if (text.trim().isEmpty) return;
-    await Clipboard.setData(ClipboardData(text: text));
-    ToastUtil.show(toastKey.tr);
+    final ok = await ClipboardUtil.copyText(text);
+    ToastUtil.show(ok ? toastKey.tr : 'operation_failed'.tr);
   }
 
   String _friendlyErrorMessage(ApiResponse<dynamic> res) {
