@@ -89,6 +89,13 @@ bool needsDesktopHdrSoftwareVideoDecode({
   required List<Map<String, dynamic>> videoTracks,
 }) => false;
 
+const bool supportsFvpDecoderSelection = false;
+
+bool autoNeedsSoftwareVideoDecode({
+  required List<Map<String, dynamic>> videoTracks,
+  required String sourcePath,
+}) => false;
+
 bool audioTracksContainProblematicAndroidHardwareCodec(
   List<Map<String, dynamic>> audioTracks,
 ) => false;

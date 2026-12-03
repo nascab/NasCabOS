@@ -308,6 +308,24 @@ bool needsDesktopHdrSoftwareVideoDecode({
   return false;
 }
 
+/// 桌面 FVP 支持手动选择硬件/软件解码链。
+final bool supportsFvpDecoderSelection =
+    !kIsWeb && (Platform.isWindows || Platform.isMacOS);
+
+/// 默认策略下当前片源是否需要软解（HDR/高位深）。
+bool autoNeedsSoftwareVideoDecode({
+  required List<Map<String, dynamic>> videoTracks,
+  required String sourcePath,
+}) {
+  if (needsWindowsSoftwareVideoDecode(
+    videoTracks: videoTracks,
+    sourcePath: sourcePath,
+  )) {
+    return true;
+  }
+  return needsDesktopHdrSoftwareVideoDecode(videoTracks: videoTracks);
+}
+
 bool _pathHintsHighBitDepth(String path) {
   final lower = path.toLowerCase();
   return lower.contains('10bit') ||

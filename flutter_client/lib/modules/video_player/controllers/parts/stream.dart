@@ -208,6 +208,36 @@ extension PlayerTracks on PlayerController {
     }
   }
 
+  /// 默认策略（用户未手动选择）下当前片源是否需要软解（HDR/高位深）。
+  bool get autoSoftwareVideoDecode => autoNeedsSoftwareVideoDecode(
+        videoTracks: _rawVideoTracks,
+        sourcePath: currentSourcePathForInfo(),
+      );
+
+  /// 实际生效的是否强制软解：手动选择，或默认策略下 HDR/高位深自动软解。
+  bool get effectiveForceSoftwareVideoDecode =>
+      decoderForceSoftware.value || autoSoftwareVideoDecode;
+
+  /// 原画 + 桌面 FVP 内核时，才允许手动选择解码器。
+  bool get canSelectDecoder =>
+      supportsFvpDecoderSelection &&
+      playbackEngineType.value == PlaybackEngineType.fvp &&
+      currentQuality.value == 'original';
+
+  /// 手动切换硬解优先/强制软解；选择会持久化，原画播放中立即按当前进度重建生效。
+  Future<void> setDecoderForceSoftware(bool forceSoftware) async {
+    if (decoderForceSoftware.value == forceSoftware) return;
+    final before = effectiveForceSoftwareVideoDecode;
+    decoderForceSoftware.value = forceSoftware;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_decoderPrefKey, forceSoftware);
+    } catch (_) {}
+    if (!canSelectDecoder) return;
+    if (before == effectiveForceSoftwareVideoDecode) return;
+    await _initializePlayer(keepPosition: true);
+  }
+
   /// AVI / XviD、10-bit H.264 等 Media3 难直链的片源，自动切 FVP（10-bit HEVC 仍走 Media3）。
   bool applyAndroidFvpEngineIfNeeded() {
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return false;

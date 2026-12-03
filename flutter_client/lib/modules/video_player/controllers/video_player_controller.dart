@@ -58,6 +58,10 @@ class PlayerController extends GetxController with WindowListener {
   final Rx<PlaybackEngineType> playbackEngineType =
       defaultPlaybackEngineType().obs;
 
+  /// 解码器手动选择（持久化）：false=硬解优先（默认），true=强制软解。
+  /// 仅对桌面 FVP 原画生效，下次打开播放器自动沿用。
+  final RxBool decoderForceSoftware = false.obs;
+
   Completer<void>? _media3SurfaceReady;
   int? _media3WaitInitGeneration;
 
@@ -286,6 +290,7 @@ class PlayerController extends GetxController with WindowListener {
       _pendingInitKey = null;
     }
     if (playlist.isEmpty) return;
+    await loadDecoderPreference();
     await loadPlaybackEnginePreference();
     await _initializePlayer(keepPosition: false);
   }

@@ -60,6 +60,15 @@ class EnUs extends Translations {
       'player_playback_engine': 'Playback engine',
       'player_engine_fvp': 'FVP (compatibility)',
       'player_engine_media3': 'Media3 native (Android)',
+      'player_decoder': 'Decoder',
+      'player_decoder_desc':
+          'Applies to original quality only. Your choice is remembered and reused the next time the player opens. Playback reloads at the current position after switching.',
+      'player_decoder_hardware': 'Hardware preferred',
+      'player_decoder_hardware_desc':
+          'Prefer system hardware decoding (VideoToolbox / D3D11, etc.). HDR or high-bit-depth sources switch to software automatically to avoid color shifts or artifacts.',
+      'player_decoder_software': 'Force software (FFmpeg)',
+      'player_decoder_software_desc':
+          'Always use FFmpeg software decoding. Most stable color and compatibility, but higher CPU usage, useful for troubleshooting HDR color shifts.',
       'player_loop_sequence': 'Sequence',
       'player_loop_single': 'Single Loop',
       'player_loop_all': 'Loop All',

@@ -1,5 +1,7 @@
 part of '../video_player_controller.dart';
 
+const String _decoderPrefKey = 'video_player_force_software_decoder';
+
 extension PlayerEngineSwitch on PlayerController {
   static const _prefKey = 'video_player_playback_engine';
 
@@ -20,6 +22,17 @@ extension PlayerEngineSwitch on PlayerController {
           : PlaybackEngineTypeX.fromPreference(saved);
     } catch (_) {
       playbackEngineType.value = defaultPlaybackEngineType();
+    }
+  }
+
+  /// 读取持久化的解码器选择（默认硬解优先）。
+  Future<void> loadDecoderPreference() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      decoderForceSoftware.value =
+          prefs.getBool(_decoderPrefKey) ?? false;
+    } catch (_) {
+      decoderForceSoftware.value = false;
     }
   }
 

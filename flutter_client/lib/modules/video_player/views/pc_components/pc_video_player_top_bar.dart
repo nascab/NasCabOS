@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import '../../controllers/video_player_controller.dart';
+import '../components/decoder_settings_dialog.dart';
 import '../components/video_info_drawer.dart';
 
 class PcVideoPlayerTopBar extends GetView<PlayerController> {
@@ -38,6 +39,17 @@ class PcVideoPlayerTopBar extends GetView<PlayerController> {
                   );
                 }),
               ),
+              if (controller.canSelectDecoder)
+                IconButton(
+                  icon: Icon(
+                    Icons.memory,
+                    color: controller.decoderForceSoftware.value
+                        ? Colors.orangeAccent
+                        : Colors.white,
+                  ),
+                  tooltip: 'player_decoder'.tr,
+                  onPressed: () => showDecoderSettingsDialog(controller),
+                ),
               IconButton(
                 icon: const Icon(Icons.help_outline, color: Colors.white),
                 tooltip: 'help'.tr,

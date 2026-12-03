@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import '../../../../utils/device_utils.dart';
 import '../../controllers/video_player_controller.dart';
+import '../components/decoder_settings_dialog.dart';
 import '../components/video_info_drawer.dart';
 
 class AppVideoPlayerTopBar extends GetView<PlayerController> {
@@ -46,6 +47,17 @@ class AppVideoPlayerTopBar extends GetView<PlayerController> {
                     );
                   }),
                 ),
+                if (controller.canSelectDecoder)
+                  IconButton(
+                    icon: Icon(
+                      Icons.memory,
+                      color: controller.decoderForceSoftware.value
+                          ? Colors.orangeAccent
+                          : Colors.white,
+                    ),
+                    tooltip: 'player_decoder'.tr,
+                    onPressed: () => showDecoderSettingsDialog(controller),
+                  ),
                 if (!DeviceUtils.isMobile)
                   IconButton(
                     icon: const Icon(Icons.help_outline, color: Colors.white),

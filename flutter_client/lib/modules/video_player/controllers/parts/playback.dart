@@ -413,14 +413,7 @@ extension PlayerPlayback on PlayerController {
         !kIsWeb &&
         engineType == PlaybackEngineType.fvp &&
         currentQuality.value == 'original' &&
-        (needsWindowsSoftwareVideoDecode(
-          videoTracks: _rawVideoTracks,
-          sourcePath: fileInfo['internalPath']?.toString().trim().isNotEmpty ==
-                  true
-              ? fileInfo['internalPath']!.toString()
-              : path,
-        ) ||
-            needsDesktopHdrSoftwareVideoDecode(videoTracks: _rawVideoTracks));
+        effectiveForceSoftwareVideoDecode;
     try {
       await _ensureMacosAudioOutputActive();
       final initKey = const Uuid().v4();
