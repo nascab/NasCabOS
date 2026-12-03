@@ -347,148 +347,50 @@ class AppVideoMenus {
                 ),
                 const SizedBox(height: 8),
                 ListTile(
-                dense: true,
-                contentPadding: EdgeInsets.zero,
-                leading: const Icon(Icons.search, color: Colors.white70),
-                title: Text(
-                  'player_subtitle_search'.tr,
-                  style: const TextStyle(color: Colors.white),
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.search, color: Colors.white70),
+                  title: Text(
+                    'player_subtitle_search'.tr,
+                    style: const TextStyle(color: Colors.white),
+                  ),
+                  onTap: () async {
+                    Get.back();
+                    await searchSubtitle(context, controller);
+                  },
                 ),
-                onTap: () async {
-                  Get.back();
-                  await showSubtitleSearchDialog(context, controller);
-                },
-              ),
-              ListTile(
-                dense: true,
-                contentPadding: EdgeInsets.zero,
-                leading: const Icon(Icons.cloud, color: Colors.white70),
-                title: Text(
-                  'player_choose_server_subtitle'.tr,
-                  style: TextStyle(color: Colors.white),
+                ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.cloud, color: Colors.white70),
+                  title: Text(
+                    'player_choose_server_subtitle'.tr,
+                    style: TextStyle(color: Colors.white),
+                  ),
+                  onTap: () async {
+                    Get.back();
+                    await pickServerSubtitle(context, controller);
+                  },
                 ),
-                onTap: () async {
-                  Get.back();
-                  final picked = await showFolderPickerBottomSheet(
-                    context,
-                    multiSelect: false,
-                    allowFileSelect: true,
-                  );
-                  final subPath = (picked != null && picked.isNotEmpty)
-                      ? picked.first.trim()
-                      : '';
-                  if (subPath.isEmpty) return;
-                  final ext = p.extension(subPath).toLowerCase();
-                  const exts = {'.srt', '.ass', '.vtt', '.ssa', '.sub', '.mks'};
-                  if (!exts.contains(ext)) {
-                    ToastUtil.show(
-                      'player_subtitle_format_unsupported'.trParams({'ext': ext}),
-                    );
-                    return;
-                  }
-                  await controller.addAndSelectExternalSubtitle(
-                    subtitlePath: subPath,
-                    filename: p.basename(subPath),
-                  );
-                },
-              ),
-              ListTile(
-                dense: true,
-                contentPadding: EdgeInsets.zero,
-                leading: const Icon(Icons.upload_file, color: Colors.white70),
-                title: Text(
-                  'player_upload_subtitle'.tr,
-                  style: TextStyle(color: Colors.white),
+                ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.upload_file, color: Colors.white70),
+                  title: Text(
+                    'player_upload_subtitle'.tr,
+                    style: TextStyle(color: Colors.white),
+                  ),
+                  onTap: () async {
+                    Get.back();
+                    await uploadSubtitle(context, controller);
+                  },
                 ),
-                onTap: () async {
-                  Get.back();
-                  final result = await FilePicker.platform.pickFiles(
-                    allowMultiple: false,
-                    type: FileType.custom,
-                    allowedExtensions: const [
-                      'srt',
-                      'ass',
-                      'vtt',
-                      'ssa',
-                      'sub',
-                      'mks',
-                    ],
-                    withData: false,
-                  );
-                  final file = (result != null && result.files.isNotEmpty)
-                      ? result.files.first
-                      : null;
-                  if (file == null) return;
-                  final localPath = file.path?.trim() ?? '';
-                  if (localPath.isEmpty) {
-                    ToastUtil.show('player_pick_local_subtitle_hint'.tr);
-                    return;
-                  }
-                  final videoPath = controller.currentSourcePathForInfo();
-                  if (videoPath.isEmpty) {
-                    ToastUtil.show('player_cannot_get_video_path'.tr);
-                    return;
-                  }
-                  try {
-                    final base = ApiController.instance.baseUrl.trim();
-                    final token = ApiController.instance.accessToken ?? '';
-                    final client = createDioWithBadCertificateCompat(
-                      dio.BaseOptions(
-                        baseUrl: base,
-                        headers: {
-                          if (token.isNotEmpty) 'Authorization': 'Bearer $token',
-                        },
-                        validateStatus: (_) => true,
-                      ),
-                    );
-                    final mp = await dio.MultipartFile.fromFile(
-                      localPath,
-                      filename: file.name.trim().isEmpty
-                          ? p.basename(localPath)
-                          : file.name.trim(),
-                    );
-                    final form = dio.FormData.fromMap({
-                      'filePath': videoPath,
-                      'file': mp,
-                    });
-                    final resp = await client.post(
-                      '/api/videoPlayer/uploadSubtitle',
-                      data: form,
-                      options: dio.Options(contentType: 'multipart/form-data'),
-                    );
-                    final body = resp.data is Map
-                        ? Map<String, dynamic>.from(resp.data as Map)
-                        : <String, dynamic>{};
-                    final ok = body['success'] == true || body['success'] == 'true';
-                    if (!ok) {
-                      final msg =
-                          body['message']?.toString() ?? 'operation_failed'.tr;
-                      throw Exception(msg);
-                    }
-                    final data = body['data'] is Map
-                        ? Map<String, dynamic>.from(body['data'] as Map)
-                        : <String, dynamic>{};
-                    final savedPath = data['path']?.toString().trim() ?? '';
-                    final filename = data['filename']?.toString().trim() ?? '';
-                    if (savedPath.isEmpty || filename.isEmpty) {
-                      throw Exception('operation_failed'.tr);
-                    }
-                    await controller.addAndSelectExternalSubtitle(
-                      subtitlePath: savedPath,
-                      filename: filename,
-                      source: 'uploaded',
-                    );
-                    ToastUtil.show('player_subtitle_upload_success'.tr);
-                  } catch (e) {
-                    ToastUtil.show(e.toString());
-                  }
-                },
-              ),
                 const Divider(color: Colors.white24),
                 Expanded(
                   child: Obx(() {
-                    final tracks =
-                        controller.subtitleTracks.toList(growable: false);
+                    final tracks = controller.subtitleTracks.toList(
+                      growable: false,
+                    );
                     final selected = controller.currentSubtitleTrack.value;
                     controller.rawSubtitleTracks.length;
                     return ListView.builder(
@@ -510,7 +412,8 @@ class AppVideoMenus {
                         final externalSource = external != null
                             ? external['source']?.toString().trim() ?? ''
                             : '';
-                        final canDeleteExternal = externalPath.isNotEmpty &&
+                        final canDeleteExternal =
+                            externalPath.isNotEmpty &&
                             externalSource.isNotEmpty;
                         return ListTile(
                           dense: true,
@@ -571,6 +474,116 @@ class AppVideoMenus {
         );
       },
     );
+  }
+
+  /// 在线搜索字幕（字幕面板与右键菜单共用）。
+  static Future<void> searchSubtitle(
+    BuildContext context,
+    PlayerController controller,
+  ) async {
+    await showSubtitleSearchDialog(context, controller);
+  }
+
+  /// 选择服务器上的字幕文件（字幕面板与右键菜单共用）。
+  static Future<void> pickServerSubtitle(
+    BuildContext context,
+    PlayerController controller,
+  ) async {
+    final picked = await showFolderPickerBottomSheet(
+      context,
+      multiSelect: false,
+      allowFileSelect: true,
+    );
+    final subPath = (picked != null && picked.isNotEmpty)
+        ? picked.first.trim()
+        : '';
+    if (subPath.isEmpty) return;
+    final ext = p.extension(subPath).toLowerCase();
+    const exts = {'.srt', '.ass', '.vtt', '.ssa', '.sub', '.mks'};
+    if (!exts.contains(ext)) {
+      ToastUtil.show(
+        'player_subtitle_format_unsupported'.trParams({'ext': ext}),
+      );
+      return;
+    }
+    await controller.addAndSelectExternalSubtitle(
+      subtitlePath: subPath,
+      filename: p.basename(subPath),
+    );
+  }
+
+  /// 上传本地字幕到服务器并选中（字幕面板与右键菜单共用）。
+  static Future<void> uploadSubtitle(
+    BuildContext context,
+    PlayerController controller,
+  ) async {
+    final result = await FilePicker.platform.pickFiles(
+      allowMultiple: false,
+      type: FileType.custom,
+      allowedExtensions: const ['srt', 'ass', 'vtt', 'ssa', 'sub', 'mks'],
+      withData: false,
+    );
+    final file = (result != null && result.files.isNotEmpty)
+        ? result.files.first
+        : null;
+    if (file == null) return;
+    final localPath = file.path?.trim() ?? '';
+    if (localPath.isEmpty) {
+      ToastUtil.show('player_pick_local_subtitle_hint'.tr);
+      return;
+    }
+    final videoPath = controller.currentSourcePathForInfo();
+    if (videoPath.isEmpty) {
+      ToastUtil.show('player_cannot_get_video_path'.tr);
+      return;
+    }
+    try {
+      final base = ApiController.instance.baseUrl.trim();
+      final token = ApiController.instance.accessToken ?? '';
+      final client = createDioWithBadCertificateCompat(
+        dio.BaseOptions(
+          baseUrl: base,
+          headers: {if (token.isNotEmpty) 'Authorization': 'Bearer $token'},
+          validateStatus: (_) => true,
+        ),
+      );
+      final mp = await dio.MultipartFile.fromFile(
+        localPath,
+        filename: file.name.trim().isEmpty
+            ? p.basename(localPath)
+            : file.name.trim(),
+      );
+      final form = dio.FormData.fromMap({'filePath': videoPath, 'file': mp});
+      final resp = await client.post(
+        '/api/videoPlayer/uploadSubtitle',
+        data: form,
+        options: dio.Options(contentType: 'multipart/form-data'),
+      );
+      final body = resp.data is Map
+          ? Map<String, dynamic>.from(resp.data as Map)
+          : <String, dynamic>{};
+      final ok = body['success'] == true || body['success'] == 'true';
+      if (!ok) {
+        final msg = body['message']?.toString() ?? 'operation_failed'.tr;
+        throw Exception(msg);
+      }
+      final data = body['data'] is Map
+          ? Map<String, dynamic>.from(body['data'] as Map)
+          : <String, dynamic>{};
+      final savedPath = data['path']?.toString().trim() ?? '';
+      final filename = data['filename']?.toString().trim() ?? '';
+      if (savedPath.isEmpty || filename.isEmpty) {
+        throw Exception('operation_failed'.tr);
+      }
+      await controller.addAndSelectExternalSubtitle(
+        subtitlePath: savedPath,
+        filename: filename,
+        source: 'uploaded',
+      );
+      ToastUtil.show('player_subtitle_upload_success'.tr);
+    } catch (e) {
+      ToastUtil.show(e.toString());
+    }
   }
 
   static void showAudioMenu(BuildContext context, PlayerController controller) {
@@ -1059,7 +1072,9 @@ class _SubtitleSearchSheetState extends State<_SubtitleSearchSheet> {
                     ),
                     const SizedBox(width: 10),
                     ElevatedButton(
-                      onPressed: _loading ? null : () => _runSearch(tabIndex: 1),
+                      onPressed: _loading
+                          ? null
+                          : () => _runSearch(tabIndex: 1),
                       child: Text('player_subtitle_search_action'.tr),
                     ),
                   ],
@@ -1104,7 +1119,8 @@ class _SubtitleSearchSheetState extends State<_SubtitleSearchSheet> {
                           final sname = it['sname']?.toString().trim() ?? '';
                           final displayName =
                               it['displayName']?.toString().trim() ?? '';
-                          final language = it['language']?.toString().trim() ?? '';
+                          final language =
+                              it['language']?.toString().trim() ?? '';
                           final ext = it['ext']?.toString().trim() ?? '';
                           final title = displayName.isNotEmpty
                               ? displayName

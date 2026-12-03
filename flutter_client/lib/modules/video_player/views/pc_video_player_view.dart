@@ -6,6 +6,7 @@ import '../playback/playback_video_surface.dart';
 import 'components/web_subtitle_overlay.dart';
 import 'pc_components/pc_video_player_top_bar.dart';
 import 'pc_components/pc_video_player_bottom_bar.dart';
+import 'pc_components/pc_video_player_context_menu.dart';
 
 class PcVideoPlayerView extends StatefulWidget {
   final List<Map<String, dynamic>>? playlist;
@@ -150,67 +151,75 @@ class _PcVideoPlayerViewState extends State<PcVideoPlayerView> {
         backgroundColor: Colors.black,
         body: MouseRegion(
           onHover: (_) => controller.onMouseHover(),
-          child: Stack(
-            children: [
-              Positioned.fill(
-                child: Obx(() {
-                  final engine = controller.playbackEngine.value;
-                  if (engine == null || !controller.shouldMountVideoSurface) {
-                    return const Center(child: CircularProgressIndicator());
-                  }
-                  return Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      PlaybackVideoSurface(
-                        engine: engine,
-                        onNativeViewCreated: controller.onMedia3SurfaceReady,
-                        onSurfaceTap: controller.handlePlayerTap,
-                      ),
-                      if (!controller.isInitialized.value)
-                        const Center(child: CircularProgressIndicator()),
-                    ],
-                  );
-                }),
-              ),
-              Positioned.fill(
-                child: Obx(
-                  () => WebSubtitleOverlay(
-                    text: controller.webActiveSubtitleText.value,
+          child: GestureDetector(
+            behavior: HitTestBehavior.translucent,
+            onSecondaryTapDown: (details) => PcVideoPlayerContextMenu.show(
+              context,
+              details.globalPosition,
+              controller,
+            ),
+            child: Stack(
+              children: [
+                Positioned.fill(
+                  child: Obx(() {
+                    final engine = controller.playbackEngine.value;
+                    if (engine == null || !controller.shouldMountVideoSurface) {
+                      return const Center(child: CircularProgressIndicator());
+                    }
+                    return Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        PlaybackVideoSurface(
+                          engine: engine,
+                          onNativeViewCreated: controller.onMedia3SurfaceReady,
+                          onSurfaceTap: controller.handlePlayerTap,
+                        ),
+                        if (!controller.isInitialized.value)
+                          const Center(child: CircularProgressIndicator()),
+                      ],
+                    );
+                  }),
+                ),
+                Positioned.fill(
+                  child: Obx(
+                    () => WebSubtitleOverlay(
+                      text: controller.webActiveSubtitleText.value,
+                    ),
                   ),
                 ),
-              ),
-              const PcVideoPlayerTopBar(),
-              const PcVideoPlayerBottomBar(),
-              Obx(() {
-                if (!controller.isCtrlSpeedBoost.value) {
-                  return const SizedBox.shrink();
-                }
-                return Positioned(
-                  top: 42,
-                  left: 0,
-                  right: 0,
-                  child: Center(
-                    child: Material(
-                      color: Colors.black54,
-                      borderRadius: BorderRadius.circular(8),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 16,
-                          vertical: 10,
-                        ),
-                        child: Text(
-                          'player_speed_boost_tip'.tr,
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 14,
+                const PcVideoPlayerTopBar(),
+                const PcVideoPlayerBottomBar(),
+                Obx(() {
+                  if (!controller.isCtrlSpeedBoost.value) {
+                    return const SizedBox.shrink();
+                  }
+                  return Positioned(
+                    top: 42,
+                    left: 0,
+                    right: 0,
+                    child: Center(
+                      child: Material(
+                        color: Colors.black54,
+                        borderRadius: BorderRadius.circular(8),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 16,
+                            vertical: 10,
+                          ),
+                          child: Text(
+                            'player_speed_boost_tip'.tr,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 14,
+                            ),
                           ),
                         ),
                       ),
                     ),
-                  ),
-                );
-              }),
-            ],
+                  );
+                }),
+              ],
+            ),
           ),
         ),
       ),
