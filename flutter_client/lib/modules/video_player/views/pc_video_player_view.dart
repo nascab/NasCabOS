@@ -19,11 +19,26 @@ class PcVideoPlayerView extends StatefulWidget {
 
 class _PcVideoPlayerViewState extends State<PcVideoPlayerView> {
   late final PlayerController controller;
+  late final FocusNode _focusNode;
   bool _isControllerCreated = false;
+
+  /// Esc 按下的时刻。只有「按下→松开」且按压时长落在人类按键区间内才关闭播放器：
+  /// 真实按键持续几十毫秒以上，而系统重放/补发的按键对几乎在同一时刻到达。
+  DateTime? _escDownAt;
+
+  /// 视为“真实按压”的最短时长；低于它的事件对来自系统重放，不是用户在按。
+  static const Duration _escMinHold = Duration(milliseconds: 40);
+
+  /// 超过该时长视为异常（按键状态残留），不作为一次有效关闭。
+  static const Duration _escMaxHold = Duration(seconds: 2);
 
   @override
   void initState() {
     super.initState();
+    // 必须持久持有：之前写在 build() 里每次重建都会新建节点（旧节点不释放），
+    // 配合 autofocus 反复抢焦点，焦点切换时系统重放按键，导致刚打开的播放器
+    // 被一个“凭空出现”的 Esc 关掉。
+    _focusNode = FocusNode(debugLabel: 'PcVideoPlayerView');
     _initController();
   }
 
@@ -71,6 +86,7 @@ class _PcVideoPlayerViewState extends State<PcVideoPlayerView> {
 
   @override
   void dispose() {
+    _focusNode.dispose();
     if (_isControllerCreated && Get.isRegistered<PlayerController>()) {
       Get.delete<PlayerController>(force: true);
     }
@@ -84,10 +100,12 @@ class _PcVideoPlayerViewState extends State<PcVideoPlayerView> {
   @override
   Widget build(BuildContext context) {
     return KeyboardListener(
-      focusNode: FocusNode(),
+      focusNode: _focusNode,
       autofocus: true,
       onKeyEvent: (event) {
         if (event is KeyDownEvent) {
+          // synthesized 是框架为同步键盘状态合成的事件，不是真实按键，直接忽略。
+          if (event.synthesized) return;
           if (event.logicalKey == LogicalKeyboardKey.arrowLeft) {
             controller.rewind(seconds: 10);
           } else if (event.logicalKey == LogicalKeyboardKey.arrowRight) {
@@ -98,8 +116,10 @@ class _PcVideoPlayerViewState extends State<PcVideoPlayerView> {
             // 全屏时先退出全屏，再按一次才关闭播放器
             if (controller.isFullscreen.value) {
               controller.exitFullscreen();
+              _escDownAt = null;
             } else {
-              _closePlayer();
+              // 只记录按下时刻，等松开时按按压时长判定。
+              _escDownAt = DateTime.now();
             }
           } else if (event.logicalKey == LogicalKeyboardKey.controlLeft ||
               event.logicalKey == LogicalKeyboardKey.controlRight) {
@@ -113,7 +133,14 @@ class _PcVideoPlayerViewState extends State<PcVideoPlayerView> {
             controller.increaseVolume();
           }
         } else if (event is KeyUpEvent) {
-          if (event.logicalKey == LogicalKeyboardKey.controlLeft ||
+          if (event.logicalKey == LogicalKeyboardKey.escape) {
+            final downAt = _escDownAt;
+            _escDownAt = null;
+            if (downAt == null) return;
+            final held = DateTime.now().difference(downAt);
+            if (held < _escMinHold || held > _escMaxHold) return;
+            if (!controller.isFullscreen.value) _closePlayer();
+          } else if (event.logicalKey == LogicalKeyboardKey.controlLeft ||
               event.logicalKey == LogicalKeyboardKey.controlRight) {
             controller.setCtrlSpeedBoost(false);
           }
