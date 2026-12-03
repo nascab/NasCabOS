@@ -1,5 +1,6 @@
 const path = require('path');
 const userUtil = require('../../../../utils/userUtil');
+const { pathPrefixGlob } = require('../videoPathGlobUtil');
 
 function _parsePathList(pathListText) {
   if (!pathListText) return [];
@@ -42,7 +43,7 @@ async function _getFirstEpisodeRowUnderFolder({ knex, rootFolder }) {
   return await knex('video_index')
     .where({ is_file: 1, media_type: 'episod' })
     .andWhere(qb => {
-      qb.where('path', resolved).orWhere('path', 'like', `${prefix}%`);
+      qb.where('path', resolved).orWhereRaw('path GLOB ?', [pathPrefixGlob(prefix)]);
     })
     .orderBy('episod_num', 'asc')
     .orderBy('id', 'asc')
@@ -157,7 +158,7 @@ class VideoCollectionService {
             if (!base) continue;
             const likePrefix = `${base}${sep}`;
             builder.orWhere(function () {
-              this.where('v.path', base).orWhere('v.path', 'like', `${likePrefix}%`);
+              this.where('v.path', base).orWhereRaw('v.path GLOB ?', [pathPrefixGlob(likePrefix)]);
             });
           }
         });

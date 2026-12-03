@@ -1,6 +1,7 @@
 const path = require('path');
 const userUtil = require('../../../../utils/userUtil');
 const VideoSourceService = require('../source/videoSourceService');
+const { pathPrefixGlob } = require('../videoPathGlobUtil');
 
 function _resolveArtworkAbsolute({ baseDir, maybeRelative }) {
   const p = maybeRelative === undefined || maybeRelative === null ? '' : String(maybeRelative).trim();
@@ -33,7 +34,7 @@ async function _getFirstEpisodeRowUnderFolder({ knex, rootFolder }) {
   return await knex('video_index')
     .where({ is_file: 1, media_type: 'episod' })
     .andWhere(qb => {
-      qb.where('path', resolved).orWhere('path', 'like', `${prefix}%`);
+      qb.where('path', resolved).orWhereRaw('path GLOB ?', [pathPrefixGlob(prefix)]);
     })
     .orderBy('episod_num', 'asc')
     .orderBy('id', 'asc')

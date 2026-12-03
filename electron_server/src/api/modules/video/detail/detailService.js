@@ -9,6 +9,7 @@ const nascabAccountUtil = require('../../service/utils/nascabAccountUtil');
 const fileService = require('../../file/core/fileService');
 const { TmdbClient } = require('../../../../workers/videoIndex/nfoFetchWorker/tmdbClient');
 const { parseSeasonNumberFromName } = require('../../../../workers/videoIndex/videoIndexUtil');
+const { pathPrefixGlob } = require('../videoPathGlobUtil');
 
 function _compareSeasonRows(a, b) {
   const an = parseSeasonNumberFromName(a && a.filename);
@@ -236,7 +237,7 @@ async function _getFirstEpisodeRowUnderFolder({ knex, rootFolder, recursive }) {
     .where({ is_file: 1, media_type: 'episod' })
     .andWhere(qb => {
       if (recursive) {
-        qb.where('path', resolved).orWhere('path', 'like', `${prefix}%`);
+        qb.where('path', resolved).orWhereRaw('path GLOB ?', [pathPrefixGlob(prefix)]);
       } else {
         qb.where('path', resolved);
       }
@@ -466,6 +467,7 @@ async function _getDetailHistory({ knexVideo, uid, item }) {
   const pref = await knexVideo('video_play_preference as p')
     .join('video_index as v', 'v.file_hash', 'p.file_hash')
     .where('p.uid', safeUid)
+    .andWhere('v.file_hash', '!=', '')
     .andWhere('v.is_file', 1)
     .andWhere('v.media_type', 'episod')
     .whereIn('v.path', episodeFolders)
@@ -782,6 +784,7 @@ class VideoDetailService {
       const pref = await this.knexVideo('video_play_preference as p')
         .join('video_index as v', 'v.file_hash', 'p.file_hash')
         .where('p.uid', safeUid)
+        .andWhere('v.file_hash', '!=', '')
         .andWhere('v.is_file', 1)
         .andWhere('v.media_type', 'episod')
         .whereIn('v.path', episodeFolders)

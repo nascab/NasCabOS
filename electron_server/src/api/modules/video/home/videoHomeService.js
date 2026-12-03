@@ -1,6 +1,7 @@
 const path = require('path');
 const fs = require('fs');
 const VideoSourceService = require('../source/videoSourceService');
+const { pathPrefixGlob } = require('../videoPathGlobUtil');
 
 function _resolveArtworkAbsolute({ baseDir, maybeRelative }) {
   const p = maybeRelative === undefined || maybeRelative === null ? '' : String(maybeRelative).trim();
@@ -61,7 +62,7 @@ function _applyVideoIndexPathPrefixFilter(query, paths, alias = 'v') {
     for (const p of list) {
       const prefix = p.endsWith(sep) ? p : `${p}${sep}`;
       builder.orWhere(function () {
-        this.where(`${alias}.path`, p).orWhere(`${alias}.path`, 'like', `${prefix}%`);
+        this.where(`${alias}.path`, p).orWhereRaw(`${alias}.path GLOB ?`, [pathPrefixGlob(prefix)]);
       });
     }
     for (const pair of folderExactPairs) {
@@ -118,7 +119,7 @@ async function _getFirstEpisodeRowUnderFolder({ knex, rootFolder }) {
   return await knex('video_index')
     .where({ is_file: 1, media_type: 'episod' })
     .andWhere(qb => {
-      qb.where('path', resolved).orWhere('path', 'like', `${prefix}%`);
+      qb.where('path', resolved).orWhereRaw('path GLOB ?', [pathPrefixGlob(prefix)]);
     })
     .orderBy('episod_num', 'asc')
     .orderBy('id', 'asc')
@@ -292,6 +293,7 @@ class VideoHomeService {
     const prefRows = await this.knex('video_play_preference as p')
       .join('video_index as v', 'v.file_hash', 'p.file_hash')
       .where('p.uid', uid)
+      .andWhere('v.file_hash', '!=', '')
       .modify(qb => {
         if (!validPaths || validPaths.length === 0) {
           qb.whereRaw('1 = 0');

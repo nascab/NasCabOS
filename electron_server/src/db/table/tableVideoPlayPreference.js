@@ -34,7 +34,7 @@ class tableVideoPlayPreference {
     if (connection && connection.knex) {
       knex = connection.knex;
     } else {
-      knex = knexUtil.getInstance(dbUtil.DB_PATHS.MAIN_DB);
+      knex = knexUtil.getInstance(dbUtil.DB_PATHS.VIDEO_DB);
     }
     const idxName = 'idx_preference_uid_hash_unique';
     const existing = await knex.raw("SELECT name FROM sqlite_master WHERE type='index' AND name=?", [idxName]);
@@ -44,6 +44,9 @@ class tableVideoPlayPreference {
       });
       Logger.info(`✅ video_play_preference unique index created`);
     }
+
+    // 历史/最近播放按 uid 过滤 + last_watched_at 倒序分页
+    await knex.raw(`CREATE INDEX IF NOT EXISTS idx_video_play_pref_uid_last_watched ON ${this.tableName}(uid, last_watched_at DESC, id DESC)`);
   }
 }
 

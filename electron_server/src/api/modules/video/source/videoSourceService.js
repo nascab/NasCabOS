@@ -2,6 +2,7 @@ const path = require('path');
 const knexUtil = require('../../../../db/knexUtil');
 const dbUtil = require('../../../../db/dbUtil');
 const userUtil = require('../../../../utils/userUtil');
+const { pathPrefixGlob } = require('../videoPathGlobUtil');
 
 class VideoSourceService {
   constructor(knex) {
@@ -182,7 +183,7 @@ class VideoSourceService {
       const scanPrefix = resolved.endsWith(path.sep) ? resolved : `${resolved}${path.sep}`;
       await trx('video_index')
         .where(qb => {
-          qb.where('path', resolved).orWhere('path', 'like', `${scanPrefix}%`);
+          qb.where('path', resolved).orWhereRaw('path GLOB ?', [pathPrefixGlob(scanPrefix)]);
         })
         .delete()
         .catch(() => {});
@@ -278,7 +279,7 @@ class VideoSourceService {
         const scanPrefix = resolved.endsWith(path.sep) ? resolved : `${resolved}${path.sep}`;
         await trx('video_index')
           .where(qb => {
-            qb.where('path', resolved).orWhere('path', 'like', `${scanPrefix}%`);
+            qb.where('path', resolved).orWhereRaw('path GLOB ?', [pathPrefixGlob(scanPrefix)]);
           })
           .delete()
           .catch(() => {});
@@ -375,7 +376,7 @@ class VideoSourceService {
 
       const startAt = oldPrefix.length + 1;
       const updatedSubtree = await trx('video_index')
-        .where('path', 'like', `${oldPrefix}%`)
+        .whereRaw('path GLOB ?', [pathPrefixGlob(oldPrefix)])
         .update({
           path: trx.raw(`? || substr(path, ?)`, [newPrefix, startAt]),
         })

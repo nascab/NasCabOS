@@ -2,6 +2,7 @@ const path = require('path');
 const userUtil = require('../../../../utils/userUtil');
 const VideoSourceService = require('../source/videoSourceService');
 const smartAlbumFilterUtil = require('./videoSmartAlbumFilterUtil');
+const { pathPrefixGlob } = require('../videoPathGlobUtil');
 
 function _applyVideoIndexPathPrefixFilter(query, paths) {
   const list = Array.isArray(paths) ? paths.map(p => String(p || '').trim()).filter(Boolean) : [];
@@ -26,7 +27,7 @@ function _applyVideoIndexPathPrefixFilter(query, paths) {
     for (const p of list) {
       const prefix = p.endsWith(sep) ? p : `${p}${sep}`;
       builder.orWhere(function () {
-        this.where('v.path', p).orWhere('v.path', 'like', `${prefix}%`);
+        this.where('v.path', p).orWhereRaw('v.path GLOB ?', [pathPrefixGlob(prefix)]);
       });
     }
     for (const pair of folderExactPairs) {
@@ -68,7 +69,7 @@ async function _getFirstEpisodeRowUnderFolder({ knex, rootFolder }) {
   return await knex('video_index')
     .where({ is_file: 1, media_type: 'episod' })
     .andWhere(qb => {
-      qb.where('path', resolved).orWhere('path', 'like', `${prefix}%`);
+      qb.where('path', resolved).orWhereRaw('path GLOB ?', [pathPrefixGlob(prefix)]);
     })
     .orderBy('episod_num', 'asc')
     .orderBy('id', 'asc')

@@ -1,6 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const config = require('../../../../config/config');
+const { pathPrefixGlob } = require('../videoPathGlobUtil');
 
 async function _unlinkIfExists(filePath) {
   const p = filePath === undefined || filePath === null ? '' : String(filePath).trim();
@@ -237,7 +238,7 @@ async function _markTvTreePending(knexVideo, tvFolder) {
   await knexVideo('video_index')
     .where({ is_file: 1, media_type: 'episod' })
     .andWhere(qb => {
-      qb.where('path', folder).orWhere('path', 'like', `${prefix}%`);
+      qb.where('path', folder).orWhereRaw('path GLOB ?', [pathPrefixGlob(prefix)]);
     })
     .update({ nfo_get_state: 0 })
     .catch(() => {});
@@ -312,7 +313,7 @@ async function _clearNfoFieldsForTvTree(knexVideo, tvFolder) {
   await knexVideo('video_index')
     .where({ is_file: 1, media_type: 'episod' })
     .andWhere(qb => {
-      qb.where('path', folder).orWhere('path', 'like', `${prefix}%`);
+      qb.where('path', folder).orWhereRaw('path GLOB ?', [pathPrefixGlob(prefix)]);
     })
     .update(patch)
     .catch(() => {});

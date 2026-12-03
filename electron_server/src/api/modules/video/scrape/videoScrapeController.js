@@ -4,6 +4,7 @@ const path = require('path');
 const { hasValidNfo } = require('../../../../workers/videoIndex/nfoParser');
 const fileService = require('../../file/core/fileService');
 const tableFileLog = require('../../../../db/table/tableFileLog');
+const { pathPrefixGlob } = require('../videoPathGlobUtil');
 
 class VideoScrapeController {
   async start(req, res) {
@@ -70,7 +71,7 @@ class VideoScrapeController {
                 .dbVideo('video_index')
                 .where({ is_file: 1, media_type: 'episod', nfo_get_state: 0 })
                 .andWhere(qb => {
-                  qb.where('path', showFolder).orWhere('path', 'like', `${prefix}%`);
+                  qb.where('path', showFolder).orWhereRaw('path GLOB ?', [pathPrefixGlob(prefix)]);
                 })
                 .first('id')
                 .catch(() => null);
@@ -88,7 +89,7 @@ class VideoScrapeController {
                 .dbVideo('video_index')
                 .where({ is_file: 1, media_type: 'episod', nfo_get_state: 0 })
                 .andWhere(qb => {
-                  qb.where('path', seasonFolder).orWhere('path', 'like', `${prefix}%`);
+                  qb.where('path', seasonFolder).orWhereRaw('path GLOB ?', [pathPrefixGlob(prefix)]);
                 })
                 .first('id')
                 .catch(() => null);

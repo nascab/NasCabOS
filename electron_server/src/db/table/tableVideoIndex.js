@@ -75,18 +75,42 @@ class tableVideoIndex {
     const existingIndexes = await knex.raw(`SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='${this.tableName}'`);
     const indexNames = Array.isArray(existingIndexes) ? existingIndexes.map(row => row.name) : (existingIndexes?.rows || []).map(row => row.name);
 
+    let schemaChanged = false;
+
+    // 旧版 (path, filename, media_type, X) 复合索引：前导列非等值条件时用不上，
+    // TEXT 尾列索引零收益且拖慢扫描写入，统一删除
+    const legacyIndexes = [
+      'idx_video_index_path_filename_media_type_create_time',
+      'idx_video_index_path_filename_media_type_view_time',
+      'idx_video_index_path_filename_media_type_nfo_regions',
+      'idx_video_index_path_filename_media_type_nfo_language',
+      'idx_video_index_path_filename_media_type_nfo_genres',
+      'idx_video_index_path_filename_media_type_nfo_release_date',
+      'idx_video_index_path_filename_media_type_nfo_score',
+      'idx_video_index_path_filename_media_type_nfo_director',
+      'idx_video_index_path_filename_media_type_nfo_actor',
+    ];
+    for (const name of legacyIndexes) {
+      if (indexNames.includes(name)) {
+        await knex.raw(`DROP INDEX IF EXISTS ${name}`);
+        schemaChanged = true;
+        Logger.info(`✅ Dropped legacy index ${name} on table ${this.tableName}`);
+      }
+    }
+
+    // media_type 前导：列表/首页只取 movie/tv/season/bdmv/video_ts，
+    // 可跳过占大头的 episod 行，并直接服务对应排序
     const targetIndexes = [
       { columns: ['path', 'filename'], name: 'uidx_video_index_path_filename', unique: true },
 
-      { columns: ['path', 'filename', 'media_type', 'create_time'], name: 'idx_video_index_path_filename_media_type_create_time', unique: false },
-      { columns: ['path', 'filename', 'media_type', 'view_time'], name: 'idx_video_index_path_filename_media_type_view_time', unique: false },
-      { columns: ['path', 'filename', 'media_type', 'nfo_regions'], name: 'idx_video_index_path_filename_media_type_nfo_regions', unique: false },
-      { columns: ['path', 'filename', 'media_type', 'nfo_language'], name: 'idx_video_index_path_filename_media_type_nfo_language', unique: false },
-      { columns: ['path', 'filename', 'media_type', 'nfo_genres'], name: 'idx_video_index_path_filename_media_type_nfo_genres', unique: false },
-      { columns: ['path', 'filename', 'media_type', 'nfo_release_date'], name: 'idx_video_index_path_filename_media_type_nfo_release_date', unique: false },
-      { columns: ['path', 'filename', 'media_type', 'nfo_score'], name: 'idx_video_index_path_filename_media_type_nfo_score', unique: false },
-      { columns: ['path', 'filename', 'media_type', 'nfo_director'], name: 'idx_video_index_path_filename_media_type_nfo_director', unique: false },
-      { columns: ['path', 'filename', 'media_type', 'nfo_actor'], name: 'idx_video_index_path_filename_media_type_nfo_actor', unique: false },
+      { columns: ['media_type', 'create_time'], name: 'idx_video_index_media_type_create_time', unique: false },
+      { columns: ['media_type', 'id'], name: 'idx_video_index_media_type_id', unique: false },
+      { columns: ['media_type', 'nfo_year'], name: 'idx_video_index_media_type_nfo_year', unique: false },
+      { columns: ['media_type', 'nfo_score'], name: 'idx_video_index_media_type_nfo_score', unique: false },
+      { columns: ['media_type', 'view_time'], name: 'idx_video_index_media_type_view_time', unique: false },
+      { columns: ['path', 'media_type', 'episod_num'], name: 'idx_video_index_path_media_type_episod_num', unique: false },
+      { columns: ['nfo_name_fl'], name: 'idx_video_index_nfo_name_fl', unique: false },
+      { columns: ['filename_fl'], name: 'idx_video_index_filename_fl', unique: false },
     ];
 
     for (const index of targetIndexes) {
@@ -99,7 +123,30 @@ class tableVideoIndex {
           }
         });
         Logger.info(`✅ Created index ${index.name} on table ${this.tableName}`);
+        schemaChanged = true;
       }
+    }
+
+    // file_hash 服务播放历史关联与播放详情的直接等值查询。
+    // 不能使用带 WHERE 的部分索引：等值绑定无法让 SQLite 判定其满足索引谓词，
+    // 会导致播放详情每次全表扫描；旧版本已建过部分索引的库需重建。
+    const fileHashIndexName = 'idx_video_index_file_hash';
+    const fileHashIndexResult = await knex.raw("SELECT sql FROM sqlite_master WHERE type='index' AND name=?", [fileHashIndexName]);
+    const fileHashIndexRows = Array.isArray(fileHashIndexResult) ? fileHashIndexResult : fileHashIndexResult?.rows || [];
+    const fileHashIndexSql = fileHashIndexRows[0] && fileHashIndexRows[0].sql ? String(fileHashIndexRows[0].sql) : '';
+    if (fileHashIndexRows.length === 0) {
+      schemaChanged = true;
+    } else if (/\bWHERE\b/i.test(fileHashIndexSql)) {
+      await knex.raw(`DROP INDEX IF EXISTS ${fileHashIndexName}`);
+      schemaChanged = true;
+      Logger.info(`✅ Dropped partial index ${fileHashIndexName} on table ${this.tableName}`);
+    }
+    await knex.raw(`CREATE INDEX IF NOT EXISTS ${fileHashIndexName} ON ${this.tableName}(file_hash)`);
+
+    // 索引结构变化后刷新统计信息，避免规划器选错索引
+    if (schemaChanged) {
+      await knex.raw('ANALYZE');
+      Logger.info(`✅ Analyzed statistics after index changes on table ${this.tableName}`);
     }
 
     await this.createTriggers({ knex });
