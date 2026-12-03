@@ -306,6 +306,20 @@ async function indexOneFile({ knex, fullPath, dirPath, filename, ext }) {
       'lvp_id'
     );
   if (exists && exists.id) {
+    // 历史数据修复：无法识别拍摄时间时曾被写入 1970，这里按文件本身最早的有效时间戳纠正。
+    let rowTimeMs = new Date(exists.original_time || 0).getTime();
+    if (Number(exists.is_file) === 1 && (!Number.isFinite(rowTimeMs) || new Date(rowTimeMs).getFullYear() <= 1970)) {
+      try {
+        const fileStat = await fs.promises.stat(fullPath);
+        rowTimeMs = pickEarliestMs(fileStat);
+        await knex('photo_index').where({ id: exists.id }).update({
+          original_time: new Date(rowTimeMs),
+          original_date: formatDateYmd(rowTimeMs),
+          check_time: Date.now(),
+        });
+      } catch (_) {}
+    }
+
     // 如果live_filename或raw_filename非空 检查对应文件是否还存在,不存在清空此字段
     let liveFilename = exists.live_filename || null;
     if (liveFilename && !fs.existsSync(path.join(exists.path, liveFilename))) {
@@ -323,7 +337,6 @@ async function indexOneFile({ knex, fullPath, dirPath, filename, ext }) {
       const isFile = Number(exists.is_file) === 1;
       const isMergeLvp = Number(exists.is_merge_lvp) === 1;
       if (isFile && !isMergeLvp) {
-        const rowTimeMs = new Date(exists.original_time || 0).getTime();
         if (mediaType === 1 && !liveFilename) {
           const lvpRes = await photoIndexLvpUtil.handleSeparatedLvpForPhoto({
             knex,
@@ -459,7 +472,8 @@ async function indexOneFile({ knex, fullPath, dirPath, filename, ext }) {
 
   const nowYear = new Date().getFullYear();
   const oy = new Date(originalTimeMs).getFullYear();
-  if (!oy || oy < 1970 || oy > nowYear + 1) {
+  // 1970 属于“无有效拍摄时间”的典型错误值，同样视为无效并回退到文件时间戳
+  if (!oy || oy <= 1970 || oy > nowYear + 1) {
     originalTimeMs = pickEarliestMs(stat);
   }
 

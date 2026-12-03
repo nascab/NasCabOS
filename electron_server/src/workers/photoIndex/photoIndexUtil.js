@@ -209,11 +209,13 @@ function getTimeFromFileName(originalTimeMsOrValue, filename) {
 }
 
 /**
- * 从文件的几个常见时间里，选取“最早”的时间作为回退拍摄时间：
+ * 从文件的几个常见时间里，选取“最早”的有效时间作为回退拍摄时间：
  * - birthtimeMs / mtimeMs / atimeMs / ctimeMs
+ * - 部分文件系统（如网络盘/归档解压）会把缺失的创建时间返回 0 或 1970 纪元值，
+ *   这类无效时间必须剔除，否则最早时间会恒为 1970。
  */
 function pickEarliestMs(stat) {
-  const list = [stat.birthtimeMs, stat.mtimeMs, stat.atimeMs, stat.ctimeMs].filter(v => Number.isFinite(v));
+  const list = [stat.birthtimeMs, stat.mtimeMs, stat.atimeMs, stat.ctimeMs].filter(v => Number.isFinite(v) && v > 0 && new Date(v).getFullYear() > 1970);
   if (list.length === 0) return Date.now();
   return Math.ceil(Math.min(...list));
 }
