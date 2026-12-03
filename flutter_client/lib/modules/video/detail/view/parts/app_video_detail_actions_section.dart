@@ -5,6 +5,7 @@ import 'package:path/path.dart' as p;
 import '../../../../../core/api/api_controller.dart';
 import '../../../../../core/routes/app_routes.dart';
 import '../../../../../core/user/current_user_controller.dart';
+import '../../../../../utils/browse_path_utils.dart';
 import '../../../../../utils/device_utils.dart';
 import '../../../../../utils/dialog_util.dart';
 import '../../../../../utils/toast_util.dart';
@@ -134,17 +135,18 @@ class _AppVideoDetailActionsSectionState
     final isMovieLike = mediaType == 'movie' || mediaType == 'bdmv' || mediaType == 'video_ts';
 
     if (isMovieLike) {
-      if (filePath.isNotEmpty) return p.dirname(filePath);
-      if (basePath.isNotEmpty && filename.isNotEmpty) {
-        return p.dirname(p.join(basePath, filename));
-      }
+      final full = filePath.isNotEmpty
+          ? filePath
+          : (basePath.isNotEmpty && filename.isNotEmpty)
+          ? p.join(basePath, filename)
+          : '';
+      return full.isNotEmpty ? browseFolderPathVideo(full) : '';
     }
     if (mediaType == 'tv' || mediaType == 'season') {
-      if (filePath.isNotEmpty) return filePath;
+      if (filePath.isNotEmpty) return browseFolderPathVideo(filePath);
     }
-    if (basePath.isNotEmpty) return basePath;
-    if (filePath.isNotEmpty) return p.dirname(filePath);
-    return '';
+    if (basePath.isNotEmpty) return browseFolderPathVideo(basePath);
+    return filePath.isNotEmpty ? browseFolderPathVideo(filePath) : '';
   }
 
   String _resolveDeletePath(Map<String, dynamic> m) {

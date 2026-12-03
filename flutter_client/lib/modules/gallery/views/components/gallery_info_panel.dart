@@ -9,6 +9,7 @@ import 'package:path/path.dart' as p;
 
 import '../../../../../core/api/api_controller.dart';
 import '../../../../../core/routes/app_routes.dart';
+import '../../../../../utils/browse_path_utils.dart';
 import '../../../../../utils/local_web_asset_server.dart';
 import '../../../../../utils/file_util.dart';
 import '../../../../../utils/device_utils.dart';
@@ -28,7 +29,7 @@ class GalleryInfoPanel extends StatelessWidget {
   void _openPathInFileBrowser(String targetPath) {
     final target = targetPath.trim();
     if (target.isEmpty) return;
-    final openTarget = p.extension(target).isEmpty ? target : p.dirname(target);
+    final openTarget = p.extension(target).isEmpty ? target : browsePathDirname(target);
     if (DeviceUtils.isDesktop && Get.isRegistered<PcHomeController>()) {
       PcHomeController.instance.openFolderAt(openTarget);
       return;

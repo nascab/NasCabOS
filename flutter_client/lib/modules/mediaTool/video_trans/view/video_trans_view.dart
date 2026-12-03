@@ -10,6 +10,7 @@ import '../../../base/components.dart';
 import '../../../base/components/custom_switch.dart';
 import '../../../files/views/folder_picker_dialog.dart';
 import '../../../home/views/pc_home_controller.dart';
+import '../../../../utils/browse_path_utils.dart';
 import '../../../../utils/dialog_util.dart';
 import '../../../../utils/device_utils.dart';
 import '../controller/video_trans_controller.dart';

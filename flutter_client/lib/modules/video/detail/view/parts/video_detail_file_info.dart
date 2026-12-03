@@ -4,6 +4,7 @@ import 'package:get/get.dart';
 import 'package:path/path.dart' as p;
 import '../../../../home/views/pc_home_controller.dart';
 import '../../../../../core/routes/app_routes.dart';
+import '../../../../../utils/browse_path_utils.dart';
 import '../../../../../utils/device_utils.dart';
 
 // 文件信息模块
@@ -29,17 +30,18 @@ class VideoDetailFileInfoSection extends StatelessWidget {
 
     String resolveBrowsePath() {
       if (mediaType == 'movie' || mediaType == 'bdmv' || mediaType == 'video_ts') {
-        if (fullPath.isNotEmpty) return p.dirname(fullPath);
-        if (basePath.isNotEmpty && filename.isNotEmpty) {
-          return p.dirname(p.join(basePath, filename));
-        }
+        final full = fullPath.isNotEmpty
+            ? fullPath
+            : (basePath.isNotEmpty && filename.isNotEmpty)
+            ? p.join(basePath, filename)
+            : '';
+        return full.isNotEmpty ? browseFolderPathVideo(full) : '';
       }
       if (mediaType == 'tv' || mediaType == 'season') {
-        if (fullPath.isNotEmpty) return fullPath;
+        if (fullPath.isNotEmpty) return browseFolderPathVideo(fullPath);
       }
-      if (basePath.isNotEmpty) return basePath;
-      if (fullPath.isNotEmpty) return p.dirname(fullPath);
-      return '';
+      if (basePath.isNotEmpty) return browseFolderPathVideo(basePath);
+      return fullPath.isNotEmpty ? browseFolderPathVideo(fullPath) : '';
     }
 
     Future<void> openFileBrowser() async {

@@ -61,7 +61,7 @@ String _channelsText(String v) {
 void _openPathInFileBrowser(String targetPath) {
   final target = targetPath.trim();
   if (target.isEmpty) return;
-  final openTarget = p.extension(target).isEmpty ? target : p.dirname(target);
+  final openTarget = p.extension(target).isEmpty ? target : browsePathDirname(target);
   if (DeviceUtils.isDesktop && Get.isRegistered<PcHomeController>()) {
     PcHomeController.instance.openFolderAt(openTarget);
     return;

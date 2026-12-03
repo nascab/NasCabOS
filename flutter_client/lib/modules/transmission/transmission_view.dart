@@ -9,6 +9,7 @@ import '../base/components/custom_glass_card.dart';
 import '../base/components/custom_no_data.dart';
 import '../base/components/custom_switch.dart';
 import '../home/views/pc_home_controller.dart';
+import '../../utils/browse_path_utils.dart';
 import '../../utils/device_utils.dart';
 import '../../utils/dialog_util.dart';
 import '../../utils/toast_util.dart';
@@ -18,7 +19,7 @@ import 'transmission_controller.dart';
 void _openDownloadDirInFileBrowser(String targetPath) {
   final target = targetPath.trim();
   if (target.isEmpty) return;
-  final openTarget = p.extension(target).isEmpty ? target : p.dirname(target);
+  final openTarget = p.extension(target).isEmpty ? target : browsePathDirname(target);
   if (DeviceUtils.isDesktop && Get.isRegistered<PcHomeController>()) {
     PcHomeController.instance.openFolderAt(openTarget);
     return;
