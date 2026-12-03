@@ -81,9 +81,13 @@ void stopWebVideoElementNetworking() {
 
 /// Web 端 stub：Windows 软解相关 API 在 Web 不可用。
 const List<String> windowsHardwareVideoDecoders = [];
-const List<String> windowsSoftwareVideoDecoders = [];
+const List<String> softwareVideoDecoders = [];
 
 bool isHighBitDepthVideoStream(Map<String, dynamic> videoStream) => false;
+
+bool needsDesktopHdrSoftwareVideoDecode({
+  required List<Map<String, dynamic>> videoTracks,
+}) => false;
 
 bool audioTracksContainProblematicAndroidHardwareCodec(
   List<Map<String, dynamic>> audioTracks,

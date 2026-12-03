@@ -233,8 +233,8 @@ const List<String> windowsHardwareVideoDecoders = [
   'dav1d',
 ];
 
-/// Windows 10/12-bit 等高 bit depth 源：硬件解码易出现花屏，改走 FFmpeg 软解。
-const List<String> windowsSoftwareVideoDecoders = ['FFmpeg', 'dav1d'];
+/// 高位深/HDR 源软解链（Windows/macOS）：硬解易花屏或丢失色彩元数据导致偏色。
+const List<String> softwareVideoDecoders = ['FFmpeg', 'dav1d'];
 
 /// 与转码服务 [isHighBitDepthVideoStream] 对齐：10/12-bit x264 等在 Windows 硬解易异常。
 bool isHighBitDepthVideoStream(Map<String, dynamic> videoStream) {
@@ -251,6 +251,60 @@ bool isHighBitDepthVideoStream(Map<String, dynamic> videoStream) {
   // avc1.6E = H.264 High 10（手机硬解常报 NO_EXCEEDS_CAPABILITIES）
   final codecTag = (videoStream['codec_tag_string']?.toString() ?? '').toLowerCase();
   if (RegExp(r'avc1\.6e').hasMatch(codecTag)) return true;
+  return false;
+}
+
+/// 与转码服务 isDolbyVisionStream 对齐：dvhe/dvh1、DOVI side data、RPU 标记等。
+bool _isDolbyVisionVideoStream(Map<String, dynamic> videoStream) {
+  final tag = (videoStream['codec_tag_string']?.toString() ?? '').toLowerCase();
+  if (tag == 'dvhe' || tag == 'dvh1') return true;
+  final tags = videoStream['tags'];
+  final encoder = tags is Map ? (tags['encoder']?.toString() ?? '') : '';
+  if (RegExp(r'dovi', caseSensitive: false).hasMatch(encoder)) return true;
+  // ffprobe 常把 DOVI side data 平铺在 stream 上（MKV Profile 5 常见）
+  final sideDataType =
+      (videoStream['side_data_type']?.toString() ?? '').toLowerCase();
+  if (sideDataType.contains('dovi') || sideDataType.contains('dolby')) {
+    return true;
+  }
+  final dvProfile = num.tryParse('${videoStream['dv_profile'] ?? ''}');
+  if (dvProfile != null && dvProfile > 0) return true;
+  if (num.tryParse('${videoStream['rpu_present_flag'] ?? ''}') == 1) return true;
+  final sideData = videoStream['side_data_list'];
+  if (sideData is List) {
+    for (final sd in sideData) {
+      if (sd is! Map) continue;
+      final t = (sd['side_data_type']?.toString() ?? '').toLowerCase();
+      if (t.contains('dovi') || t.contains('dolby')) return true;
+      final p = num.tryParse('${sd['dv_profile'] ?? ''}');
+      if (p != null && p > 0) return true;
+    }
+  }
+  return false;
+}
+
+/// 与转码服务 streamNeedsHdrToSdr 对齐：HDR10(PQ)/HLG/BT.2020/Dolby Vision。
+bool isHdrVideoStream(Map<String, dynamic> videoStream) {
+  if (_isDolbyVisionVideoStream(videoStream)) return true;
+  final trc = (videoStream['color_transfer']?.toString() ?? '').toLowerCase();
+  if (trc == 'smpte2084' || trc == 'arib-std-b67') return true;
+  final primaries =
+      (videoStream['color_primaries']?.toString() ?? '').toLowerCase();
+  if (primaries == 'bt2020') return true;
+  final space = (videoStream['color_space']?.toString() ?? '').toLowerCase();
+  return space == 'bt2020nc' || space == 'bt2020c';
+}
+
+/// 桌面端 HDR 源：MFT/VT 硬解可能丢失色彩元数据，mdk tone mapping 会偏色；
+/// FFmpeg 软解的色彩信息/DV RPU 解析最可靠（mdk wiki 推荐路径）。
+bool needsDesktopHdrSoftwareVideoDecode({
+  required List<Map<String, dynamic>> videoTracks,
+}) {
+  if (kIsWeb) return false;
+  if (!Platform.isWindows && !Platform.isMacOS) return false;
+  for (final track in videoTracks) {
+    if (isHdrVideoStream(track)) return true;
+  }
   return false;
 }
 
@@ -302,7 +356,7 @@ void registerFvp({List<String>? videoDecoders}) {
       options['video.decoders'] =
           videoDecoders ?? windowsHardwareVideoDecoders;
     } else if (Platform.isMacOS) {
-      options['video.decoders'] = ['VT', 'hap', 'FFmpeg', 'dav1d'];
+      options['video.decoders'] = videoDecoders ?? ['VT', 'hap', 'FFmpeg', 'dav1d'];
     }
     fvp_lib.registerWith(options: options);
   }

@@ -25,8 +25,9 @@ Future<PlaybackEngine> createPlaybackEngine({
   switch (type) {
     case PlaybackEngineType.fvp:
       var restoreHardwareDecoders = false;
-      if (forceSoftwareVideoDecode && Platform.isWindows) {
-        registerFvp(videoDecoders: windowsSoftwareVideoDecoders);
+      if (forceSoftwareVideoDecode &&
+          (Platform.isWindows || Platform.isMacOS)) {
+        registerFvp(videoDecoders: softwareVideoDecoders);
         restoreHardwareDecoders = true;
       }
       try {
