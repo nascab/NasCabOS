@@ -27,6 +27,9 @@ class tablePhotoIndex {
     if (!colNames.has('gen_gps_add')) {
       await addColumn('gen_gps_add', 'INTEGER DEFAULT 0');
     }
+    if (!colNames.has('lvp_id')) {
+      await addColumn('lvp_id', 'TEXT');
+    }
   }
 
   /**
@@ -59,6 +62,7 @@ class tablePhotoIndex {
         table.integer('is_lvp').defaultTo(0); // 是否为livephoto
         table.integer('is_merge_lvp').defaultTo(0); // 是否为合并后的livephoto 照片和视频都在一个文件里,通过exif判断
         table.string('live_filename'); // 配套livephoto的视频文件名
+        table.string('lvp_id'); // Live Photo 内容标识符（com.apple.quicktime.content.identifier）
         table.integer('size').defaultTo(0); // 文件大小
         table.integer('type').defaultTo(0); // 文件类型
         table.integer('width').defaultTo(0); // 宽度
@@ -140,6 +144,11 @@ class tablePhotoIndex {
       {
         columns: ['path', 'live_filename'],
         name: 'idx_photo_index_path_live_filename',
+        unique: false,
+      },
+      {
+        columns: ['path', 'lvp_id'],
+        name: 'idx_photo_index_path_lvp_id',
         unique: false,
       },
       {

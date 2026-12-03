@@ -319,6 +319,8 @@ async function walkMediaFiles(rootPath, onEntry) {
         continue;
       }
       if (ent.isDirectory()) {
+        // 隐藏/临时目录（如上传分块目录 .uploadTemp_xxx）不参与索引
+        if (FileUtil.shouldSkipIndexingFilename(name)) continue;
         stack.push(fullPath);
         continue;
       }
@@ -370,6 +372,8 @@ async function walkPhotoEntries(rootPath, { onDirectory, onMediaFile }) {
         }
 
         if (ent.isDirectory()) {
+          // 隐藏/临时目录（如上传分块目录 .uploadTemp_xxx）不参与索引
+          if (FileUtil.shouldSkipIndexingFilename(name)) continue;
           if (typeof onDirectory === 'function') {
             const res = await onDirectory({ fullPath, dirPath: current, filename: name });
             if (res === false) return false;

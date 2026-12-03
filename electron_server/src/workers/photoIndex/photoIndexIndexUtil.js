@@ -84,6 +84,25 @@ async function deleteMissingIndexes({ knex, scanPath }) {
       }
 
       const targetPath = path.join(parent, name);
+
+      // 隐藏/系统/临时项（如上传分块目录 .uploadTemp_xxx）不应存在于照片索引，发现即清理
+      if (FileUtil.shouldSkipIndexingFilename(name)) {
+        const isFile = Number(r.is_file) === 1;
+        if (isFile) {
+          if (id) fileDeleteIds.push(id);
+          if (fileDeleteIds.length >= 1000) await flushFileDeletes();
+        } else {
+          if (id) {
+            await knex('photo_index')
+              .where({ id })
+              .delete()
+              .catch(() => {});
+          }
+          await deleteSubtreeByPathPrefix(targetPath);
+        }
+        continue;
+      }
+
       try {
         fs.statSync(targetPath);
       } catch (err) {
@@ -113,6 +132,9 @@ async function deleteMissingIndexes({ knex, scanPath }) {
 }
 // 插入目录索引
 async function indexOneDirectory({ knex, fullPath, dirPath, filename }) {
+  // 隐藏/系统/临时目录（如上传分块目录 .uploadTemp_xxx）一律不入索引
+  if (!filename || FileUtil.shouldSkipIndexingFilename(filename)) return false;
+
   let stat;
   try {
     stat = await fs.promises.stat(fullPath);
@@ -135,6 +157,7 @@ async function indexOneDirectory({ knex, fullPath, dirPath, filename }) {
     is_lvp: 0,
     is_merge_lvp: 0,
     live_filename: null,
+    lvp_id: null,
     size: 0,
     type: 0,
     width: 0,
@@ -181,6 +204,7 @@ async function extractVideoMeta(fullPath) {
   let latitude = 0;
   let longitude = 0;
   let originalTimeMs = null;
+  let contentId = null;
 
   if (meta.streams && Array.isArray(meta.streams)) {
     const vs = meta.streams.find(s => s && s.codec_type === 'video');
@@ -201,6 +225,9 @@ async function extractVideoMeta(fullPath) {
       originalTimeMs = parseExifDate(createTime);
     }
 
+    // Apple Live Photo 的 MOV 会带内容标识符，用于规范化识别 Live 视频。
+    contentId = tags['com.apple.quicktime.content.identifier'] || null;
+
     const appleGps = tags['com.apple.quicktime.location.ISO6709'];
     if (appleGps) {
       const gps = parseIso6709Location(appleGps);
@@ -220,12 +247,27 @@ async function extractVideoMeta(fullPath) {
     }
   }
 
+  // 部分容器的标识符位于流级 tags 中，format 没取到再兜底查找。
+  if (!contentId && Array.isArray(meta.streams)) {
+    for (const s of meta.streams) {
+      const st = s && s.tags;
+      if (st && st['com.apple.quicktime.content.identifier']) {
+        contentId = st['com.apple.quicktime.content.identifier'];
+        break;
+      }
+    }
+  }
+  contentId = contentId ? String(contentId).trim() : null;
+
   originalTimeMs = getTimeFromFileName(originalTimeMs, filename);
 
-  return { width, height, duration, camera, latitude, longitude, originalTimeMs };
+  return { width, height, duration, camera, latitude, longitude, originalTimeMs, contentId };
 }
 
 async function indexOneFile({ knex, fullPath, dirPath, filename, ext }) {
+  // 隐藏/系统/临时文件（如上传临时分块 .uploadTempPart_xxx）一律不入索引
+  if (!filename || FileUtil.shouldSkipIndexingFilename(filename)) return false;
+
   const mediaType = getMediaTypeByExt(ext);
   if (mediaType !== 1 && mediaType !== 2) {
     console.log('不支持的文件类型', ext);
@@ -248,15 +290,78 @@ async function indexOneFile({ knex, fullPath, dirPath, filename, ext }) {
     }
   }
 
-  const exists = await knex('photo_index').where({ path: dirPath, filename }).first('id', 'path', 'live_filename', 'raw_filename');
+  const exists = await knex('photo_index')
+    .where({ path: dirPath, filename })
+    .first(
+      'id',
+      'path',
+      'is_file',
+      'type',
+      'original_time',
+      'duration',
+      'is_lvp',
+      'is_merge_lvp',
+      'live_filename',
+      'raw_filename',
+      'lvp_id'
+    );
   if (exists && exists.id) {
     // 如果live_filename或raw_filename非空 检查对应文件是否还存在,不存在清空此字段
-    if (exists.live_filename && !fs.existsSync(path.join(exists.path, exists.live_filename))) {
-      await knex('photo_index').where({ id: exists.id }).update({ live_filename: null });
+    let liveFilename = exists.live_filename || null;
+    if (liveFilename && !fs.existsSync(path.join(exists.path, liveFilename))) {
+      liveFilename = null;
+      await knex('photo_index')
+        .where({ id: exists.id })
+        .update({ live_filename: null, is_lvp: 0, lvp_id: null });
     }
     if (exists.raw_filename && !fs.existsSync(path.join(exists.path, exists.raw_filename))) {
       await knex('photo_index').where({ id: exists.id }).update({ raw_filename: null });
     }
+
+    // 已入库文件补齐 Live Photo 配对：覆盖历史分开上传、先入库后补传等场景。
+    try {
+      const isFile = Number(exists.is_file) === 1;
+      const isMergeLvp = Number(exists.is_merge_lvp) === 1;
+      if (isFile && !isMergeLvp) {
+        const rowTimeMs = new Date(exists.original_time || 0).getTime();
+        if (mediaType === 1 && !liveFilename) {
+          const lvpRes = await photoIndexLvpUtil.handleSeparatedLvpForPhoto({
+            knex,
+            dirPath,
+            filename,
+            ext,
+            photoOriginalTimeMs: rowTimeMs,
+            base: { is_merge_lvp: exists.is_merge_lvp },
+          });
+          const pairedVideo = lvpRes && lvpRes.pairedVideo;
+          if (pairedVideo && pairedVideo.id) {
+            const patch = {
+              is_lvp: 1,
+              is_merge_lvp: 0,
+              live_filename: pairedVideo.filename,
+              check_time: Date.now(),
+            };
+            if (pairedVideo.lvp_id) patch.lvp_id = String(pairedVideo.lvp_id);
+            await knex('photo_index').where({ id: exists.id }).update(patch);
+            await knex('photo_index').where({ id: pairedVideo.id }).delete().catch(() => {});
+          }
+        } else if (mediaType === 2) {
+          const lvpRes = await photoIndexLvpUtil.handleSeparatedLvpForVideo({
+            knex,
+            dirPath,
+            filename,
+            ext,
+            videoOriginalTimeMs: rowTimeMs,
+            duration: Number(exists.duration) || 0,
+            videoLvpId: exists.lvp_id,
+          });
+          if (lvpRes && lvpRes.matched) {
+            await knex('photo_index').where({ id: exists.id }).delete().catch(() => {});
+          }
+        }
+      }
+    } catch (_) {}
+
     return false;
   }
 
@@ -296,6 +401,7 @@ async function indexOneFile({ knex, fullPath, dirPath, filename, ext }) {
     ext: ext || '',
     raw_filename: null,
     live_filename: null,
+    lvp_id: null,
     camera: null,
     check_time: Date.now(),
     is_show: '1',
@@ -336,6 +442,7 @@ async function indexOneFile({ knex, fullPath, dirPath, filename, ext }) {
       if (Number.isFinite(v.width) && v.width > 0) base.width = v.width;
       if (Number.isFinite(v.height) && v.height > 0) base.height = v.height;
       if (v.camera) base.camera = v.camera;
+      if (v.contentId) base.lvp_id = String(v.contentId);
       if (v.originalTimeMs) originalTimeMs = v.originalTimeMs;
       if (v.latitude || v.longitude) {
         latitude = v.latitude;
@@ -405,6 +512,7 @@ async function indexOneFile({ knex, fullPath, dirPath, filename, ext }) {
       ext,
       videoOriginalTimeMs: originalTimeMs,
       duration: base.duration,
+      videoLvpId: base.lvp_id,
     });
     if (lvpRes && lvpRes.matched) {
       return false;

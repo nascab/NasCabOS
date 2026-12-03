@@ -351,6 +351,9 @@ class PhotoTimeLineService {
           cover: {
             ...r,
             fullpath: path.join(r.path, r.filename),
+            live_fullpath: r.live_filename
+              ? path.join(r.path, r.live_filename)
+              : null,
           },
         };
       })
@@ -464,6 +467,10 @@ class PhotoTimeLineService {
     let photoList = list.map(item => ({
       ...item,
       fullpath: path.join(item.path, item.filename), // 添加 fullpath
+      // Live Photo 配对视频的完整路径，便于客户端直接下载合并
+      live_fullpath: item.live_filename
+        ? path.join(item.path, item.live_filename)
+        : null,
       raw_show_ext: rawShowExt(item),
     }));
     console.log("photoList",photoList.length)
