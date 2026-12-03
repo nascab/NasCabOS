@@ -37,6 +37,7 @@ class tablePhotoAlbumIndex {
       },
       { columns: ['album_id'], name: 'idx_photo_album_index_album_id', unique: false },
       { columns: ['is_cover'], name: 'idx_photo_album_index_is_cover', unique: false },
+      { columns: ['album_id', 'is_cover', 'create_time'], name: 'idx_photo_album_index_cover', unique: false },
     ];
 
     for (const index of targetIndexes) {

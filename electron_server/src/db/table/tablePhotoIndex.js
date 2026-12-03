@@ -137,11 +137,6 @@ class tablePhotoIndex {
         unique: true,
       },
       {
-        columns: ['path', 'original_date'],
-        name: 'idx_photo_index_path_original_date',
-        unique: false,
-      },
-      {
         columns: ['path', 'live_filename'],
         name: 'idx_photo_index_path_live_filename',
         unique: false,
@@ -172,6 +167,8 @@ class tablePhotoIndex {
       { columns: ['gen_gps_add', 'camera', 'original_time', 'id'], name: 'idx_photo_index_gen_gps_add_queue', unique: false },
     ];
 
+    let createdAny = false;
+    const createdIndexNames = [];
     for (const index of targetIndexes) {
       if (!indexNames.includes(index.name)) {
         await knex.schema.alterTable(this.tableName, table => {
@@ -181,8 +178,54 @@ class tablePhotoIndex {
             table.index(index.columns, index.name);
           }
         });
+        createdAny = true;
+        createdIndexNames.push(index.name);
         Logger.info(`✅ Created index ${index.name} on table ${this.tableName}`);
       }
+    }
+
+    // 业务读查询几乎都带 is_file = 1 AND in_trash = 0，用部分索引只收录可见照片，
+    // 索引更小且能避免过滤时回表；时间轴日期/年份分组用 (path, original_date, original_time) 覆盖。
+    const partialIndexes = [
+      {
+        name: 'idx_photo_tl_date',
+        sql: `CREATE INDEX IF NOT EXISTS idx_photo_tl_date ON ${this.tableName}(path, original_date, original_time) WHERE is_file = 1 AND in_trash = 0`,
+      },
+      {
+        name: 'idx_photo_browse_time',
+        sql: `CREATE INDEX IF NOT EXISTS idx_photo_browse_time ON ${this.tableName}(original_time) WHERE is_file = 1 AND in_trash = 0`,
+      },
+      {
+        name: 'idx_photo_trash_time',
+        sql: `CREATE INDEX IF NOT EXISTS idx_photo_trash_time ON ${this.tableName}(in_trash_time) WHERE in_trash = 1`,
+      },
+      {
+        name: 'idx_photo_hash_join',
+        sql: `CREATE INDEX IF NOT EXISTS idx_photo_hash_join ON ${this.tableName}(file_hash, is_file, in_trash, type)`,
+      },
+    ];
+
+    for (const index of partialIndexes) {
+      if (indexNames.includes(index.name)) continue;
+      await knex.raw(index.sql);
+      createdAny = true;
+      createdIndexNames.push(index.name);
+      Logger.info(`✅ Created index ${index.name} on table ${this.tableName}`);
+    }
+
+    // 旧索引已被 idx_photo_tl_date 完全覆盖（前缀相同且多了 original_time），保留只会增加写入成本。
+    if (indexNames.includes('idx_photo_index_path_original_date')) {
+      await knex.raw('DROP INDEX IF EXISTS idx_photo_index_path_original_date').catch(() => {});
+      createdAny = true;
+      Logger.info(`🧹 Dropped redundant index idx_photo_index_path_original_date on table ${this.tableName}`);
+    }
+
+    // 只分析本次新建的索引，避免每次启动对大表全量 ANALYZE 拖慢启动。
+    for (const indexName of createdIndexNames) {
+      await knex.raw(`ANALYZE ${indexName}`).catch(() => {});
+    }
+    if (createdAny && createdIndexNames.length === 0) {
+      await knex.raw(`ANALYZE ${this.tableName}`).catch(() => {});
     }
 
     await this.createTriggers({ knex });

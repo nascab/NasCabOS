@@ -148,13 +148,10 @@ class PhotoTimeLineController {
         }
       }
 
-      const geohash5ToGeo = new Map();
-      await Promise.all(
-        allGeohash5.map(async h => {
-          const geo = await photoMapService.getLocationStr({ dbGeo: req.dbGeo, locale }, h);
-          geohash5ToGeo.set(h, geo || '');
-        })
-      );
+      const geohash5ToGeo =
+        allGeohash5.length > 0
+          ? await photoMapService.getLocationStrBatch({ dbGeo: req.dbGeo, locale }, allGeohash5)
+          : new Map();
 
       const dateInfoList = dateOrder.map(date => {
         const meta = dateToMeta.get(date);

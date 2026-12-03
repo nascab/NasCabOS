@@ -59,8 +59,7 @@ function pickEvenly(list, maxCount) {
   return out;
 }
 
-function thinPhotosByGrid(photos, bounds, maxCount) {
-  const list = Array.isArray(photos) ? photos : [];
+function thinPhotosByGrid(photos, bounds, maxCount) {  const list = Array.isArray(photos) ? photos : [];
   const limit = parsePositiveInt(maxCount, 0);
   if (limit <= 0) return [];
   if (list.length <= limit) return list.slice();
@@ -158,6 +157,26 @@ function thinPhotosByGrid(photos, bounds, maxCount) {
   }
 
   return out;
+}
+
+const LOCATION_CACHE_MAX = 5000;
+const locationNameCache = new Map();
+
+function getCachedLocationName(key) {
+  if (!locationNameCache.has(key)) return undefined;
+  const value = locationNameCache.get(key);
+  // LRU：命中后移到队尾
+  locationNameCache.delete(key);
+  locationNameCache.set(key, value);
+  return value;
+}
+
+function setCachedLocationName(key, value) {
+  if (locationNameCache.size >= LOCATION_CACHE_MAX) {
+    const oldest = locationNameCache.keys().next().value;
+    if (oldest !== undefined) locationNameCache.delete(oldest);
+  }
+  locationNameCache.set(key, value);
 }
 
 class PhotoMapService {
@@ -338,17 +357,24 @@ class PhotoMapService {
     return 6;
   }
 
-  async getLocationStr({ dbGeo, locale }, geohash) {
-    const rawHash = String(geohash || '').trim();
-    if (!rawHash) return '';
-    const hash8 = rawHash.length > 8 ? rawHash.slice(0, 8) : rawHash;
+  /**
+   * 批量把 geohash 前缀解析成地名。
+   * 返回 Map<原始geohash, 地名字符串>，未命中时值为 ''。
+   * 内部按前缀长度分批查询（最多 6 次 SQL），并对结果做进程内 LRU 缓存。
+   */
+  async getLocationStrBatch({ dbGeo, locale } = {}, geohashes) {
+    const result = new Map();
+    const inputs = Array.isArray(geohashes) ? geohashes : [];
+    if (inputs.length === 0 || !dbGeo) return result;
 
     let lang = 'en';
-    if (locale.indexOf('-') > -1) {
-      lang = locale.split('-')[0].toLowerCase();
-    } else if (locale) {
-      lang = locale.toLowerCase();
+    const localeText = locale ? String(locale) : '';
+    if (localeText.indexOf('-') > -1) {
+      lang = localeText.split('-')[0].toLowerCase();
+    } else if (localeText) {
+      lang = localeText.toLowerCase();
     }
+
     const geoColumnMap = {
       8: 'geohash',
       7: 'geohash7',
@@ -357,36 +383,110 @@ class PhotoMapService {
       4: 'geohash4',
       3: 'geohash3',
     };
-    for (let len = Math.min(8, hash8.length); len >= 3; len -= 1) {
-      const prefix = hash8.slice(0, len);
-      const geoColumn = geoColumnMap[len] || geoColumnMap[3];
-      const rows = await dbGeo
-        .raw(
-          `
-          SELECT
-            COALESCE(i_req.name, i_def.name) AS local_name,
-            COALESCE(i_en.name, i_def.name, i_req.name) AS en_name
-          FROM geonames g
-          LEFT JOIN geoname_i18n i_req ON i_req.geonameid = g.geonameid AND i_req.lang = ?
-          LEFT JOIN geoname_i18n i_en ON i_en.geonameid = g.geonameid AND i_en.lang = 'en'
-          LEFT JOIN geoname_i18n i_def ON i_def.geonameid = g.geonameid AND i_def.lang = 'und'
-          WHERE g.${geoColumn} = ?
-          ORDER BY g.geonameid ASC
-          LIMIT 1
-          `,
-          [lang, prefix]
-        )
-        .catch(() => null);
-      const row = Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
-      const localName = row && row.local_name ? String(row.local_name).trim() : '';
-      const enName = row && row.en_name ? String(row.en_name).trim() : '';
-      if (localName || enName) {
-        if (localName && enName && localName !== enName) return `${localName} ${enName}`;
-        return localName || enName;
+
+    const uniqueHashes = [];
+    const seen = new Set();
+    for (const raw of inputs) {
+      const hash = String(raw || '').trim();
+      if (!hash) continue;
+      if (seen.has(hash)) continue;
+      seen.add(hash);
+      uniqueHashes.push(hash);
+    }
+    if (uniqueHashes.length === 0) return result;
+
+    const unresolved = [];
+    for (const hash of uniqueHashes) {
+      if (hash.length < 3) {
+        result.set(hash, '');
+        continue;
+      }
+      const cached = getCachedLocationName(`${lang}|${hash}`);
+      if (cached !== undefined) {
+        result.set(hash, cached);
+        continue;
+      }
+      unresolved.push(hash);
+    }
+    if (unresolved.length === 0) return result;
+
+    const hash8ByHash = new Map();
+    const prefixesByLen = new Map();
+    for (const hash of unresolved) {
+      const hash8 = hash.length > 8 ? hash.slice(0, 8) : hash;
+      hash8ByHash.set(hash, hash8);
+      for (let len = hash8.length; len >= 3; len -= 1) {
+        const prefix = hash8.slice(0, len);
+        if (!prefixesByLen.has(len)) prefixesByLen.set(len, new Set());
+        prefixesByLen.get(len).add(prefix);
       }
     }
 
-    return '';
+    // `${len}|${prefix}` -> 地名
+    const nameByPrefix = new Map();
+    for (let len = 8; len >= 3; len -= 1) {
+      const prefixSet = prefixesByLen.get(len);
+      const geoColumn = geoColumnMap[len];
+      if (!prefixSet || prefixSet.size === 0 || !geoColumn) continue;
+
+      const prefixes = [...prefixSet];
+      for (let i = 0; i < prefixes.length; i += 400) {
+        const chunk = prefixes.slice(i, i + 400);
+        const placeholders = chunk.map(() => '?').join(',');
+        const rows = await dbGeo
+          .raw(
+            `
+            SELECT
+              g.${geoColumn} AS prefix,
+              COALESCE(i_req.name, i_def.name) AS local_name,
+              COALESCE(i_en.name, i_def.name, i_req.name) AS en_name
+            FROM geonames g
+            LEFT JOIN geoname_i18n i_req ON i_req.geonameid = g.geonameid AND i_req.lang = ?
+            LEFT JOIN geoname_i18n i_en ON i_en.geonameid = g.geonameid AND i_en.lang = 'en'
+            LEFT JOIN geoname_i18n i_def ON i_def.geonameid = g.geonameid AND i_def.lang = 'und'
+            WHERE g.${geoColumn} IN (${placeholders})
+            ORDER BY g.geonameid ASC
+            `,
+            [lang, ...chunk]
+          )
+          .catch(() => []);
+
+        for (const row of Array.isArray(rows) ? rows : []) {
+          const prefix = row && row.prefix !== undefined && row.prefix !== null ? String(row.prefix) : '';
+          if (!prefix) continue;
+          const key = `${len}|${prefix}`;
+          if (nameByPrefix.has(key)) continue;
+          const localName = row && row.local_name ? String(row.local_name).trim() : '';
+          const enName = row && row.en_name ? String(row.en_name).trim() : '';
+          if (!localName && !enName) continue;
+          const name = localName && enName && localName !== enName ? `${localName} ${enName}` : localName || enName;
+          if (name) nameByPrefix.set(key, name);
+        }
+      }
+    }
+
+    for (const hash of unresolved) {
+      const hash8 = hash8ByHash.get(hash) || hash;
+      let found = '';
+      for (let len = hash8.length; len >= 3; len -= 1) {
+        const name = nameByPrefix.get(`${len}|${hash8.slice(0, len)}`);
+        if (name) {
+          found = name;
+          break;
+        }
+      }
+      result.set(hash, found);
+      setCachedLocationName(`${lang}|${hash}`, found);
+    }
+
+    return result;
+  }
+
+  async getLocationStr(ctx, geohash) {
+    const rawHash = String(geohash || '').trim();
+    if (!rawHash) return '';
+    const map = await this.getLocationStrBatch(ctx, [rawHash]);
+    return map.get(rawHash) || '';
   }
 
   async getBoundsPhoto({ knexPhoto }, params, user) {
@@ -590,7 +690,6 @@ class PhotoMapService {
       return { mapPhoto };
     }
 
-    const seenIds = new Set();
     let chosenPrefixes = [];
     let precision = 5;
     for (const p of [5, 4, 3, 2]) {
@@ -616,22 +715,33 @@ class PhotoMapService {
     }
 
     const mapPhoto = [];
+    const seenIds = new Set();
     const chosenGeoColumn = `photo_index.geohash${precision}`;
-    for (const pref of chosenPrefixes) {
-      if (mapPhoto.length >= maxReturnCount) break;
-      const row = await baseQuery
+
+    // 每个前缀只取最新一张，用窗口函数一次性查询，避免按 prefix 逐个 `.first()`。
+    if (chosenPrefixes.length > 0) {
+      const inner = baseQuery
         .clone()
-        .andWhere(chosenGeoColumn, pref)
-        .orderBy('photo_index.original_time', 'desc')
-        .orderBy('photo_index.id', 'desc')
-        .select(selectFields)
-        .first()
-        .catch(() => null);
-      if (!row || !row.id) continue;
-      const id = Number(row.id);
-      if (seenIds.has(id)) continue;
-      seenIds.add(id);
-      mapPhoto.push({ ...row, fullpath: path.join(row.path, row.filename) });
+        .clearSelect()
+        .clearOrder()
+        .whereNotNull(chosenGeoColumn)
+        .andWhere(chosenGeoColumn, '!=', '')
+        .whereIn(chosenGeoColumn, chosenPrefixes)
+        .select([
+          ...selectFields,
+          knexPhoto.raw(`${chosenGeoColumn} as prefix`),
+          knexPhoto.raw(`row_number() over (partition by ${chosenGeoColumn} order by photo_index.original_time desc, photo_index.id desc) as rn`),
+        ]);
+      const rows = await knexPhoto.from(inner.as('t')).select('*').where('rn', 1).catch(() => []);
+      for (const row of rows || []) {
+        if (mapPhoto.length >= maxReturnCount) break;
+        const id = Number(row && row.id);
+        if (!Number.isFinite(id) || id <= 0) continue;
+        if (seenIds.has(id)) continue;
+        seenIds.add(id);
+        const { rn: _rn, prefix: _prefix, ...photo } = row;
+        mapPhoto.push({ ...photo, fullpath: path.join(photo.path, photo.filename) });
+      }
     }
 
     return { mapPhoto };

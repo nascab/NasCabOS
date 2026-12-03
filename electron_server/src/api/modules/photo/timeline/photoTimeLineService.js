@@ -331,33 +331,74 @@ class PhotoTimeLineService {
     const yearExpr = 'substr(photo_index.original_date, 1, 4)';
     const selectFields = indexFields.map(f => `photo_index.${f}`);
 
-    base.select([
-      knex.raw(`${yearExpr} as year`),
-      knex.raw(`count(*) over (partition by ${yearExpr}) as year_photo_count`),
-      ...selectFields,
-      knex.raw(`row_number() over (partition by ${yearExpr} order by photo_index.original_time desc, photo_index.id desc) as rn`),
-    ]);
+    // 先按年份分组拿计数和每年最新拍摄时间，避免窗口函数对全库做一次大排序。
+    // 配合 idx_photo_tl_date 部分索引，这里可以只扫描索引。
+    const statRows = await base
+      .clone()
+      .select(knex.raw(`${yearExpr} as year`), knex.raw('count(*) as year_photo_count'), knex.raw('max(photo_index.original_time) as max_original_time'))
+      .groupByRaw(yearExpr)
+      .orderByRaw('CAST(year AS INTEGER) DESC');
 
-    const rows = await knex.from(base.as('t')).select('*').where('rn', 1).orderByRaw('CAST(year as INTEGER) desc');
+    const stats = (statRows || [])
+      .map(r => ({
+        year: Number(r && r.year),
+        count: Number(r && r.year_photo_count),
+        maxTime: Number(r && r.max_original_time),
+      }))
+      .filter(s => Number.isFinite(s.year) && s.year > 0);
 
-    const items = rows
-      .filter(r => r && String(r.year || '').trim())
-      .map(r => {
-        const year = Number(r.year);
-        const count = Number(r.year_photo_count);
-        return {
-          year: Number.isFinite(year) ? year : 0,
-          count: Number.isFinite(count) ? count : 0,
-          cover: {
-            ...r,
-            fullpath: path.join(r.path, r.filename),
-            live_fullpath: r.live_filename
-              ? path.join(r.path, r.live_filename)
-              : null,
-          },
+    if (stats.length === 0) {
+      return { items: [] };
+    }
+
+    // 用每年的最新拍摄时间一次性批量取封面（通常一年只会命中少量同时间照片）。
+    const maxTimes = [...new Set(stats.map(s => s.maxTime).filter(t => Number.isFinite(t) && t > 0))];
+    const coverByYear = new Map();
+    if (maxTimes.length > 0) {
+      const coverRows = await base
+        .clone()
+        .whereIn('photo_index.original_time', maxTimes)
+        .select([...selectFields, knex.raw(`${yearExpr} as cover_year`)])
+        .orderBy('photo_index.id', 'asc')
+        .catch(() => []);
+      for (const row of coverRows || []) {
+        const year = Number(row && row.cover_year);
+        if (!Number.isFinite(year) || coverByYear.has(year)) continue;
+        coverByYear.set(year, row);
+      }
+    }
+
+    const items = [];
+    for (const stat of stats) {
+      let coverRow = coverByYear.get(stat.year) || null;
+      if (!coverRow) {
+        // 极端兜底：该年份没有有效的 original_time 时，再按时间倒序取一条。
+        coverRow = await base
+          .clone()
+          .whereRaw(`${yearExpr} = ?`, [String(stat.year)])
+          .select(selectFields)
+          .orderBy('photo_index.original_time', 'desc')
+          .orderBy('photo_index.id', 'desc')
+          .first()
+          .catch(() => null);
+      }
+
+      let cover = null;
+      if (coverRow) {
+        const { cover_year: _coverYear, ...coverBase } = coverRow;
+        cover = {
+          ...coverBase,
+          fullpath: path.join(coverBase.path, coverBase.filename),
+          live_fullpath: coverBase.live_filename ? path.join(coverBase.path, coverBase.live_filename) : null,
         };
-      })
-      .filter(e => e.year > 0);
+      }
+
+      items.push({
+        year: stat.year,
+        count: Number.isFinite(stat.count) ? stat.count : 0,
+        cover,
+      });
+    }
 
     return { items };
   }
@@ -538,29 +579,48 @@ class PhotoTimeLineService {
     const mapPhoto = [];
     const seenIds = new Set();
     const geoColumn = precision >= 2 && precision <= 6 ? `photo_index.geohash${precision}` : 'photo_index.geohash';
+    const knex = this.getKnex();
 
-    for (const h of hashes) {
-      if (mapPhoto.length >= maxReturnCount) break;
-      const row = await baseQuery
+    // 每个 cell 只取最新一张：用窗口函数在一个（分批）查询里完成，
+    // 避免原来按 hash 逐个串行查询导致的 N 次 SQL。
+    const chunkSize = 400;
+    for (let i = 0; i < hashes.length; i += chunkSize) {
+      const chunk = hashes.slice(i, i + chunkSize);
+      if (chunk.length === 0) continue;
+
+      const inner = baseQuery
         .clone()
+        .clearSelect()
+        .clearOrder()
         .whereNotNull(geoColumn)
         .andWhere(geoColumn, '!=', '')
-        .andWhere(geoColumn, h)
+        .whereIn(geoColumn, chunk)
         .andWhereRaw('NOT (photo_index.latitude = 0 AND photo_index.longitude = 0)')
-        .orderBy('photo_index.original_time', 'desc')
-        .orderBy('photo_index.id', 'desc')
-        .select(selectFields)
-        .first()
-        .catch(() => null);
+        .select([
+          ...selectFields,
+          knex.raw(`${geoColumn} as cell`),
+          knex.raw(`row_number() over (partition by ${geoColumn} order by photo_index.original_time desc, photo_index.id desc) as rn`),
+        ]);
 
-      if (!row || !row.id) continue;
-      const id = Number(row.id);
-      if (seenIds.has(id)) continue;
-      seenIds.add(id);
-      mapPhoto.push({ ...row, fullpath: path.join(row.path, row.filename) });
+      const rows = await knex.from(inner.as('t')).select('*').where('rn', 1).catch(() => []);
+      for (const row of rows || []) {
+        const id = Number(row && row.id);
+        if (!Number.isFinite(id) || id <= 0) continue;
+        if (seenIds.has(id)) continue;
+        seenIds.add(id);
+        const { rn: _rn, cell: _cell, ...photo } = row;
+        mapPhoto.push({ ...photo, fullpath: path.join(photo.path, photo.filename) });
+      }
     }
 
-    return { mapPhoto, precision, hash_count: hashes.length };
+    mapPhoto.sort((a, b) => {
+      const ta = Number(a && a.original_time) || 0;
+      const tb = Number(b && b.original_time) || 0;
+      if (tb !== ta) return tb - ta;
+      return (Number(b && b.id) || 0) - (Number(a && a.id) || 0);
+    });
+
+    return { mapPhoto: mapPhoto.slice(0, maxReturnCount), precision, hash_count: hashes.length };
   }
 
   /**

@@ -49,6 +49,14 @@ class tablePhotoFaces {
         Logger.info(`✅ Created index ${index.name} on table ${this.tableName}`);
       }
     }
+
+    // 人脸列表只查根人脸（belong_face_id IS NULL）并按 face_count 排序，
+    // 用部分索引避免把合并后的人脸也纳入索引。
+    const rawIndexName = 'idx_photo_faces_root_count';
+    if (!indexNames.includes(rawIndexName)) {
+      await knex.raw(`CREATE INDEX IF NOT EXISTS ${rawIndexName} ON ${this.tableName}(face_count DESC) WHERE belong_face_id IS NULL`);
+      Logger.info(`✅ Created index ${rawIndexName} on table ${this.tableName}`);
+    }
   }
 }
 

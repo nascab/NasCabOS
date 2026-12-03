@@ -32,6 +32,8 @@ class KnexUtil {
       this._defaultDbPath = dbPath;
     }
 
+    const busyTimeoutMs = Math.max(0, Math.min(60000, Number(process.env.SQLITE_BUSY_TIMEOUT_MS ?? 5000)));
+
     const defaultOptions = {
       client: 'better-sqlite3',
       connection: {
@@ -47,19 +49,30 @@ class KnexUtil {
       ...options,
     };
 
+    // PRAGMA 是“每连接”生效的，必须通过 afterCreate 应用到池中的每一条连接，
+    // 否则只有初始化时取得的那一条连接拥有缓存/超时配置。
+    defaultOptions.pool = {
+      ...defaultOptions.pool,
+      afterCreate: (conn, done) => {
+        try {
+          conn.pragma('journal_mode = WAL');
+          conn.pragma('synchronous = NORMAL');
+          conn.pragma('cache_size = -65536'); // 约 64MB 页缓存
+          conn.pragma('mmap_size = 268435456'); // 256MB 内存映射，减少大表随机读
+          conn.pragma('temp_store = MEMORY'); // 排序/临时表走内存
+          if (busyTimeoutMs > 0) conn.pragma(`busy_timeout = ${busyTimeoutMs}`);
+        } catch (error) {
+          Logger.warn(`⚠️ Apply sqlite pragmas failed: ${error.message}`, { dbPath });
+        }
+        done(null, conn);
+      },
+    };
+
     try {
       const knexInstance = knex(defaultOptions);
 
       // 测试连接
       await knexInstance.raw('SELECT 1');
-
-      // 启用WAL模式（Write-Ahead Logging）
-      await knexInstance.raw('PRAGMA journal_mode = WAL');
-
-      const busyTimeoutMs = Math.max(0, Math.min(60000, Number(process.env.SQLITE_BUSY_TIMEOUT_MS ?? 5000)));
-      if (busyTimeoutMs > 0) {
-        await knexInstance.raw(`PRAGMA busy_timeout = ${busyTimeoutMs}`);
-      }
 
 
       // 存储连接实例

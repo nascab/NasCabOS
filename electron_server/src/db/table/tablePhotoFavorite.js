@@ -49,6 +49,14 @@ class tablePhotoFavorite {
       });
       Logger.info(`✅ photo_favorite index (uid) created`);
     }
+    const idxUidCreate = 'idx_photo_fav_uid_create';
+    const existingUidCreate = await knex.raw("SELECT name FROM sqlite_master WHERE type='index' AND name=?", [idxUidCreate]);
+    if (existingUidCreate.length === 0 || (existingUidCreate.rows && existingUidCreate.rows.length === 0)) {
+      await knex.schema.alterTable(this.tableName, table => {
+        table.index(['uid', 'create_time'], idxUidCreate);
+      });
+      Logger.info(`✅ photo_favorite index (uid, create_time) created`);
+    }
   }
 }
 

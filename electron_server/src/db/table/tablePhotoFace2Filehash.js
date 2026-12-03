@@ -34,6 +34,7 @@ class tablePhotoFace2Filehash {
     const targetIndexes = [
       { columns: ['file_hash'], name: 'idx_photo_face2filehash_file_hash', unique: false },
       { columns: ['face_id'], name: 'idx_photo_face2filehash_face_id', unique: false },
+      { columns: ['face_id', 'is_cover'], name: 'idx_photo_face2filehash_face_cover', unique: false },
       { columns: ['face_id', 'file_hash'], name: 'idx_photo_face2filehash_face_id_file_hash', unique: false },
       { columns: ['file_hash', 'face_id'], name: 'uniq_photo_face2filehash_file_hash_face_id', unique: true },
     ];
