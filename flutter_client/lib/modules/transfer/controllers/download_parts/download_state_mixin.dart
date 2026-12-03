@@ -58,6 +58,18 @@ mixin DownloadStateMixin on GetxController {
   final webP2pCancels = <String, void Function()>{};
   final webP2pUserCanceled = <String, bool>{};
 
+  /// Live Photo 配对关系（双向）：远端静图路径 <-> 远端视频路径。
+  final livePhotoPairByRemote = <String, String>{};
+
+  /// 本轮下载中处于配对状态的远端路径（仅这些路径走合并逻辑，避免影响其它下载入口）。
+  final livePhotoActiveRemotes = <String>{};
+
+  /// 已成功合并为 Live Photo 的远端路径，避免重复合并。
+  final livePhotoMergedRemotes = <String>{};
+
+  /// 已下载完成文件的本地路径：remotePath -> localPath，用于等待配对文件到位后合并。
+  final livePhotoLocalByRemote = <String, String>{};
+
   /// 用 HTTP 响应头推断出的总长更新子任务 [fileSizes] 与父任务 [totalSize]（列表未给出大小时）。
   void mergeInferredFileTotalForChild(
     String parentId,

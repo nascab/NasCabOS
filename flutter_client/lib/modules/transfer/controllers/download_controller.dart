@@ -5,6 +5,7 @@ import 'dart:collection';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -135,6 +136,7 @@ class DownloadController extends GetxController
   Future<void> handleDownload(
     List<String> paths, {
     List<bool?>? remoteIsDirectoryHint,
+    Map<String, String>? livePhotoPairs,
   }) async {
     if (paths.isEmpty) return;
 
@@ -144,6 +146,7 @@ class DownloadController extends GetxController
       await downloadNonWeb(
         paths,
         remoteIsDirectoryHint: remoteIsDirectoryHint,
+        livePhotoPairs: livePhotoPairs,
       );
     }
   }
@@ -152,6 +155,7 @@ class DownloadController extends GetxController
   Future<void> downloadNonWeb(
     List<String> paths, {
     List<bool?>? remoteIsDirectoryHint,
+    Map<String, String>? livePhotoPairs,
   }) async {
     String? saveDir;
     if (Platform.isAndroid || Platform.isIOS) {
@@ -200,6 +204,7 @@ class DownloadController extends GetxController
       paths,
       saveDir,
       remoteIsDirectoryHint: remoteIsDirectoryHint,
+      livePhotoPairs: livePhotoPairs,
     );
   }
 

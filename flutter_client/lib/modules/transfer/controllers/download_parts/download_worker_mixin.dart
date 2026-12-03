@@ -75,6 +75,22 @@ bool _isSafePathSegment(String name) {
   return true;
 }
 
+/// iOS 原生 Live Photo 合并通道（见 ios/Runner/AppDelegate.swift）。
+const MethodChannel _livePhotoChannel = MethodChannel('nascab.live_photo');
+
+/// 调用 iOS 原生接口，把静图与配对 MOV 作为一个 Live Photo 写入相册。
+Future<bool> _createLivePhotoOnIos(String photoPath, String videoPath) async {
+  try {
+    final res = await _livePhotoChannel.invokeMethod<dynamic>('saveLivePhoto', {
+      'photoPath': photoPath,
+      'videoPath': videoPath,
+    });
+    return res == true;
+  } catch (_) {
+    return false;
+  }
+}
+
 /// 通用下载 Worker Mixin
 /// 处理任务添加、队列管理、文件/文件夹下载逻辑以及进度更新
 mixin DownloadWorkerMixin on DesktopDownloadWorkerMixin {
@@ -246,19 +262,23 @@ mixin DownloadWorkerMixin on DesktopDownloadWorkerMixin {
     }
   }
 
-  /// 在已授权时把下载得到的图片/视频写入系统相册（iOS / Android）。
-  Future<void> _saveDownloadedMediaToGalleryIfPermitted(
-    String sourcePath, {
-    required bool showToastOnFail,
-  }) async {
-    if (kIsWeb) return;
-    if (!_isImagePath(sourcePath) && !_isVideoPath(sourcePath)) return;
-
-    final ok = Platform.isIOS
+  /// 检查当前平台保存到相册所需的权限。
+  Future<bool> _ensureGallerySavePermission() async {
+    if (kIsWeb) return false;
+    return Platform.isIOS
         ? await _ensureIosAddToPhotosPermission()
         : Platform.isAndroid
         ? await _ensureAndroidAddToPhotosPermission()
         : false;
+  }
+
+  /// 把单个文件写入系统相册（不做 Live Photo 合并）。
+  Future<void> _saveSingleMediaToGallery(
+    String sourcePath, {
+    required bool showToastOnFail,
+  }) async {
+    if (!_isImagePath(sourcePath) && !_isVideoPath(sourcePath)) return;
+    final ok = await _ensureGallerySavePermission();
     if (!ok) return;
 
     try {
@@ -281,6 +301,102 @@ mixin DownloadWorkerMixin on DesktopDownloadWorkerMixin {
     }
   }
 
+  /// 在已授权时把下载得到的图片/视频写入系统相册（iOS / Android）。
+  /// [remotePath] 用于识别 Live Photo 配对；iOS 上会把静图与 MOV 合并为一个 Live Photo。
+  Future<void> _saveDownloadedMediaToGalleryIfPermitted(
+    String sourcePath, {
+    required bool showToastOnFail,
+    String? remotePath,
+  }) async {
+    if (kIsWeb) return;
+    if (!_isImagePath(sourcePath) && !_isVideoPath(sourcePath)) return;
+
+    final remote = (remotePath ?? '').trim();
+    if (Platform.isIOS &&
+        remote.isNotEmpty &&
+        livePhotoActiveRemotes.contains(remote)) {
+      await _saveOrMergeLivePhotoToGallery(
+        sourcePath: sourcePath,
+        remotePath: remote,
+        showToastOnFail: showToastOnFail,
+      );
+      return;
+    }
+
+    await _saveSingleMediaToGallery(sourcePath, showToastOnFail: showToastOnFail);
+  }
+
+  /// iOS 上按配对关系把静图 + MOV 合并为一个 Live Photo。
+  /// 若配对文件尚未下载完成，则先不入相册，等另一文件完成时再合并。
+  Future<void> _saveOrMergeLivePhotoToGallery({
+    required String sourcePath,
+    required String remotePath,
+    required bool showToastOnFail,
+  }) async {
+    livePhotoLocalByRemote[remotePath] = sourcePath;
+
+    final pairRemote = livePhotoPairByRemote[remotePath];
+    if (pairRemote == null) {
+      livePhotoActiveRemotes.remove(remotePath);
+      await _saveSingleMediaToGallery(
+        sourcePath,
+        showToastOnFail: showToastOnFail,
+      );
+      return;
+    }
+    if (livePhotoMergedRemotes.contains(remotePath)) return;
+
+    final pairLocal = livePhotoLocalByRemote[pairRemote];
+    if (pairLocal == null) {
+      // 另一个文件还没下载完，等它完成时再触发合并。
+      return;
+    }
+
+    final photoLocal = _isImagePath(sourcePath) ? sourcePath : pairLocal;
+    final videoLocal = _isVideoPath(sourcePath) ? sourcePath : pairLocal;
+    if (!_isImagePath(photoLocal) || !_isVideoPath(videoLocal)) {
+      livePhotoActiveRemotes
+        ..remove(remotePath)
+        ..remove(pairRemote);
+      await _saveSingleMediaToGallery(
+        sourcePath,
+        showToastOnFail: showToastOnFail,
+      );
+      return;
+    }
+
+    var merged = false;
+    if (await _ensureIosAddToPhotosPermission()) {
+      merged = await _createLivePhotoOnIos(photoLocal, videoLocal);
+    }
+    if (merged) {
+      livePhotoMergedRemotes
+        ..add(remotePath)
+        ..add(pairRemote);
+      livePhotoActiveRemotes
+        ..remove(remotePath)
+        ..remove(pairRemote);
+      livePhotoLocalByRemote.remove(remotePath);
+      livePhotoLocalByRemote.remove(pairRemote);
+      return;
+    }
+
+    // 合并失败时回退为分别保存，避免用户丢失文件。
+    await _saveSingleMediaToGallery(
+      photoLocal,
+      showToastOnFail: showToastOnFail,
+    );
+    await _saveSingleMediaToGallery(
+      videoLocal,
+      showToastOnFail: showToastOnFail,
+    );
+    livePhotoActiveRemotes
+      ..remove(remotePath)
+      ..remove(pairRemote);
+    livePhotoLocalByRemote.remove(remotePath);
+    livePhotoLocalByRemote.remove(pairRemote);
+  }
+
   /// 添加下载任务
   /// [paths] 远程文件路径列表
   /// [saveDir] 本地保存目录
@@ -289,7 +405,28 @@ mixin DownloadWorkerMixin on DesktopDownloadWorkerMixin {
     List<String> paths,
     String saveDir, {
     List<bool?>? remoteIsDirectoryHint,
+    Map<String, String>? livePhotoPairs,
   }) {
+    // 登记 Live Photo 配对（photo -> video），用于下载完成后在 iOS 上合并。
+    if (livePhotoPairs != null && livePhotoPairs.isNotEmpty) {
+      livePhotoPairs.forEach((photo, video) {
+        final photoRemote = photo.trim();
+        final videoRemote = video.trim();
+        if (photoRemote.isEmpty || videoRemote.isEmpty) return;
+        livePhotoPairByRemote[photoRemote] = videoRemote;
+        livePhotoPairByRemote[videoRemote] = photoRemote;
+        livePhotoActiveRemotes
+          ..add(photoRemote)
+          ..add(videoRemote);
+        // 新一轮下载重新尝试合并，清理上一次的状态。
+        livePhotoMergedRemotes
+          ..remove(photoRemote)
+          ..remove(videoRemote);
+        livePhotoLocalByRemote.remove(photoRemote);
+        livePhotoLocalByRemote.remove(videoRemote);
+      });
+    }
+
     for (var i = 0; i < paths.length; i++) {
       final path = paths[i];
       final name = _getBasename(path);
@@ -654,6 +791,16 @@ mixin DownloadWorkerMixin on DesktopDownloadWorkerMixin {
             ),
           );
         }
+
+        // 文件已存在时同样尝试合并 Live Photo（重复下载场景）。
+        if (Platform.isIOS &&
+            livePhotoActiveRemotes.contains(remotePath.trim())) {
+          await _saveDownloadedMediaToGalleryIfPermitted(
+            localPath,
+            showToastOnFail: false,
+            remotePath: remotePath,
+          );
+        }
       }
 
       return;
@@ -997,6 +1144,12 @@ mixin DownloadWorkerMixin on DesktopDownloadWorkerMixin {
 
       if ((Platform.isIOS || Platform.isAndroid) &&
           (_isImagePath(uniquePath) || _isVideoPath(uniquePath))) {
+        final galleryRemoteRaw =
+            folderRunningTaskInfo[parentId]?['remotePath'] as String?;
+        final galleryRemote =
+            (galleryRemoteRaw != null && galleryRemoteRaw.trim().isNotEmpty)
+            ? galleryRemoteRaw.trim()
+            : parent.remotePath;
         DownloadHistoryStorage.trace(
           'startP2pDirectDownload save to gallery (after history)',
           uniquePath,
@@ -1004,6 +1157,7 @@ mixin DownloadWorkerMixin on DesktopDownloadWorkerMixin {
         await _saveDownloadedMediaToGalleryIfPermitted(
           uniquePath,
           showToastOnFail: childrenCount <= 1,
+          remotePath: galleryRemote,
         );
       }
 
@@ -1245,6 +1399,11 @@ mixin DownloadWorkerMixin on DesktopDownloadWorkerMixin {
         if (finalPath != null &&
             (Platform.isIOS || Platform.isAndroid) &&
             (_isImagePath(finalPath) || _isVideoPath(finalPath))) {
+          final galleryRemoteRaw = taskInfo?['remotePath'] as String?;
+          final galleryRemote =
+              (galleryRemoteRaw != null && galleryRemoteRaw.trim().isNotEmpty)
+              ? galleryRemoteRaw.trim()
+              : parent.remotePath;
           DownloadHistoryStorage.trace(
             'handleDownloadUpdate save to gallery (after history)',
             finalPath,
@@ -1252,6 +1411,7 @@ mixin DownloadWorkerMixin on DesktopDownloadWorkerMixin {
           await _saveDownloadedMediaToGalleryIfPermitted(
             finalPath,
             showToastOnFail: childrenCount <= 1,
+            remotePath: galleryRemote,
           );
         }
 

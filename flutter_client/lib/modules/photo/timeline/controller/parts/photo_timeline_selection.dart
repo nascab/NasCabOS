@@ -144,12 +144,48 @@ extension PhotoTimelineControllerSelection on PhotoTimelineController {
 
   /// 批量下载选中项。
   Future<void> downloadSelected() async {
-    final paths = _selectedPaths();
-    if (paths.isEmpty) return;
+    final basePaths = _selectedPaths();
+    if (basePaths.isEmpty) return;
+    final paths = <String>[...basePaths];
+
+    // iOS：把 Live Photo 的配对视频一起下载，下载完成后由下载器合并为一个 Live Photo。
+    final livePhotoPairs = <String, String>{};
+    if (DeviceUtils.isIOS) {
+      for (final item in getSelectedPhotoItems()) {
+        final photoRemote = item.fullpath.trim();
+        if (photoRemote.isEmpty) continue;
+        final videoRemote = _livePhotoVideoRemotePath(item);
+        if (videoRemote == null) continue;
+        livePhotoPairs[photoRemote] = videoRemote;
+        if (!paths.contains(videoRemote)) paths.add(videoRemote);
+      }
+    }
+
     if (!Get.isRegistered<DownloadController>()) {
       Get.put(DownloadController(), permanent: true);
     }
-    await Get.find<DownloadController>().handleDownload(paths);
+    await Get.find<DownloadController>().handleDownload(
+      paths,
+      livePhotoPairs: livePhotoPairs.isEmpty ? null : livePhotoPairs,
+    );
+  }
+
+  /// 由照片条目推导配对 Live 视频的远端路径（与服务端 `path.join` 结果保持一致）。
+  String? _livePhotoVideoRemotePath(TimelinePhotoItem item) {
+    final liveName = item.liveFilename.trim();
+    if (liveName.isEmpty) return null;
+    final full = item.fullpath.trim();
+    final name = item.filename.trim();
+    // fullpath = path.join(path, filename)，据此还原目录分隔符，兼容 Windows 服务端。
+    if (full.isNotEmpty && name.isNotEmpty && full.endsWith(name)) {
+      final prefix = full.substring(0, full.length - name.length);
+      return '$prefix$liveName';
+    }
+    final dir = item.path.trim();
+    if (dir.isEmpty) return null;
+    if (dir.endsWith('/') || dir.endsWith('\\')) return '$dir$liveName';
+    final sep = full.contains('\\') ? '\\' : '/';
+    return '$dir$sep$liveName';
   }
 
   /// 批量收藏选中项。
