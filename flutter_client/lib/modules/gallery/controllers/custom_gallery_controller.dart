@@ -708,10 +708,22 @@ class CustomGalleryController extends GetxController {
     final wanted = <String>{};
     wanted.add(primary);
 
+    // iOS：分离式 Live Photo 需把配对视频一起下载，下载完成后由下载器合并为一个 Live Photo。
+    final livePhotoPairs = <String, String>{};
     if (photoId != null && photoId > 0 && path.isNotEmpty && !_isUrl(path)) {
       final dir = _serverDirname(path);
       if (liveFilename.isNotEmpty) {
-        wanted.add(_serverJoin(dir, liveFilename));
+        final livePath = _serverJoin(dir, liveFilename);
+        wanted.add(livePath);
+        final isLvp = (item['isLvp'] is int)
+            ? (item['isLvp'] as int)
+            : (int.tryParse(item['isLvp']?.toString() ?? '') ?? 0);
+        final isMergeLvp = (item['isMergeLvp'] is int)
+            ? (item['isMergeLvp'] as int)
+            : (int.tryParse(item['isMergeLvp']?.toString() ?? '') ?? 0);
+        if (DeviceUtils.isIOS && isLvp == 1 && isMergeLvp != 1) {
+          livePhotoPairs[primary] = livePath;
+        }
       }
       if (rawFilename.isNotEmpty) {
         wanted.add(_serverJoin(dir, rawFilename));
@@ -721,7 +733,10 @@ class CustomGalleryController extends GetxController {
     if (!Get.isRegistered<DownloadController>()) {
       Get.put(DownloadController(), permanent: true);
     }
-    await Get.find<DownloadController>().handleDownload(wanted.toList());
+    await Get.find<DownloadController>().handleDownload(
+      wanted.toList(),
+      livePhotoPairs: livePhotoPairs.isEmpty ? null : livePhotoPairs,
+    );
   }
 
   /// 切换自动播放
