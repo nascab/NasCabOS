@@ -208,12 +208,16 @@ class _VideoItemPosterState extends State<VideoItemPoster> {
                     //     () => AppRoutes.toVideoDetail(item.id),
                     child: Align(
                       alignment: Alignment.center,
-                      child: Text(
-                        title,
-                        textAlign: TextAlign.center,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.titleMedium,
+                      child: Tooltip(
+                        message: title,
+                        waitDuration: const Duration(milliseconds: 200),
+                        child: Text(
+                          title,
+                          textAlign: TextAlign.center,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.titleMedium,
+                        ),
                       ),
                     ),
                   ),

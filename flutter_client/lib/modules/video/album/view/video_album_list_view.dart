@@ -235,20 +235,24 @@ class _AlbumCard extends StatelessWidget {
     final headerLeft = Row(
       children: [
         Flexible(
-          child: Text(
-            album.name,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(
-              fontWeight: FontWeight.w600,
-              color: Colors.white,
-              shadows: [
-                Shadow(
-                  blurRadius: 6,
-                  color: Colors.black54,
-                  offset: Offset(0, 1),
-                ),
-              ],
+          child: Tooltip(
+            message: album.name,
+            waitDuration: const Duration(milliseconds: 200),
+            child: Text(
+              album.name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                fontWeight: FontWeight.w600,
+                color: Colors.white,
+                shadows: [
+                  Shadow(
+                    blurRadius: 6,
+                    color: Colors.black54,
+                    offset: Offset(0, 1),
+                  ),
+                ],
+              ),
             ),
           ),
         ),

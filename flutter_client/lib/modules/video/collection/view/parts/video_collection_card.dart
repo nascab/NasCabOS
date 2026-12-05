@@ -26,20 +26,24 @@ class _CollectionCard extends StatelessWidget {
     final headerLeft = Row(
       children: [
         Flexible(
-          child: Text(
-            collection.name,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(
-              fontWeight: FontWeight.w600,
-              color: Colors.white,
-              shadows: [
-                Shadow(
-                  blurRadius: 6,
-                  color: Colors.black54,
-                  offset: Offset(0, 1),
-                ),
-              ],
+          child: Tooltip(
+            message: collection.name,
+            waitDuration: const Duration(milliseconds: 200),
+            child: Text(
+              collection.name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                fontWeight: FontWeight.w600,
+                color: Colors.white,
+                shadows: [
+                  Shadow(
+                    blurRadius: 6,
+                    color: Colors.black54,
+                    offset: Offset(0, 1),
+                  ),
+                ],
+              ),
             ),
           ),
         ),
