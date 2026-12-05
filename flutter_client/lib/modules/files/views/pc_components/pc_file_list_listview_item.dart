@@ -114,31 +114,19 @@ class PcFileListListViewItem extends StatelessWidget {
                         ),
                         const SizedBox(width: 8),
                         Expanded(
-                          child: isSearching
-                              ? Tooltip(
-                                  message: filePath,
-                                  waitDuration: const Duration(
-                                    milliseconds: 200,
-                                  ),
-                                  child: Text(
-                                    name,
-                                    style: virtualType == 'custom_add'
-                                        ? theme.textTheme.bodyMedium?.copyWith(
-                                            color: theme.colorScheme.primary,
-                                          )
-                                        : null,
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                )
-                              : Text(
-                                  name,
-                                  style: virtualType == 'custom_add'
-                                      ? theme.textTheme.bodyMedium?.copyWith(
-                                          color: theme.colorScheme.primary,
-                                        )
-                                      : null,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
+                          child: Tooltip(
+                            message: isSearching ? '$name\n$filePath' : name,
+                            waitDuration: const Duration(milliseconds: 200),
+                            child: Text(
+                              name,
+                              style: virtualType == 'custom_add'
+                                  ? theme.textTheme.bodyMedium?.copyWith(
+                                      color: theme.colorScheme.primary,
+                                    )
+                                  : null,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
                         ),
                       ],
                     ),

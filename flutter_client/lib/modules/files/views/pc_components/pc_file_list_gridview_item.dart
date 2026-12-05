@@ -117,30 +117,22 @@ class PcFileListGridViewItem extends StatelessWidget {
                   height: textHeight,
                   child: Align(
                     alignment: Alignment.topCenter,
-                    child: isSearching
-                        ? Tooltip(
-                            message: filePath,
-                            waitDuration: const Duration(milliseconds: 200),
-                            child: Text(
-                              name,
-                              maxLines: isLargeGrid ? 3 : 2,
-                              overflow: TextOverflow.ellipsis,
-                              textAlign: TextAlign.center,
-                              style: const TextStyle(height: 1.2),
-                            ),
-                          )
-                        : Text(
-                            name,
-                            maxLines: isLargeGrid ? 3 : 2,
-                            overflow: TextOverflow.ellipsis,
-                            textAlign: TextAlign.center,
-                            style: TextStyle(
-                              height: 1.2,
-                              color: virtualType == 'custom_add'
-                                  ? theme.colorScheme.primary
-                                  : null,
-                            ),
-                          ),
+                    child: Tooltip(
+                      message: isSearching ? '$name\n$filePath' : name,
+                      waitDuration: const Duration(milliseconds: 200),
+                      child: Text(
+                        name,
+                        maxLines: isLargeGrid ? 3 : 2,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          height: 1.2,
+                          color: virtualType == 'custom_add'
+                              ? theme.colorScheme.primary
+                              : null,
+                        ),
+                      ),
+                    ),
                   ),
                 ),
               ],
