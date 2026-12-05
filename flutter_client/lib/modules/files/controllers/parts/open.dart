@@ -533,55 +533,57 @@ extension FileControllerOpen on FileController {
     );
   }
 
-  Future<void> handleAudioIconTap(Map<String, dynamic> item) async {
-    if (!DeviceUtils.isDesktop) return;
+  bool _isAudioItem(Map<String, dynamic> item) {
+    if (item['type']?.toString() == 'dir') return false;
+    final ext = _extForItem(item);
+    if (ext.isEmpty) return false;
+    return _audioSuffixes.contains('.$ext');
+  }
 
+  MusicListItem _musicItemFromFileItem(Map<String, dynamic> e) {
+    final name = e['name']?.toString() ?? '';
+    final fullPath = e['path']?.toString() ?? '';
+    final ext = _extForItem(e);
+    final slash = fullPath.lastIndexOf('/');
+    final basePath = slash > 0 ? fullPath.substring(0, slash) : '';
+    return MusicListItem(
+      id: 0,
+      path: basePath,
+      filename: name,
+      fileHash: '',
+      title: '',
+      artist: '',
+      album: '',
+      year: '',
+      genre: '',
+      duration: 0,
+      size: (e['size'] as num?)?.toInt() ?? 0,
+      ext: ext,
+      hasInnerCover: 0,
+      showType: 'file_browser',
+      musicCount: 0,
+      isFavorite: false,
+      isFromFile: true,
+      ctime: null,
+      mtime: null,
+      birthtime: null,
+      firstFilePath: '',
+      fullPath: fullPath,
+      bitrate: null,
+      sampleRate: null,
+      bitDepth: null,
+    );
+  }
+
+  /// 以 data（当前可见列表）为播放列表，从 item 开始调用音乐服务播放。
+  Future<void> playAudioFromItem(
+    Map<String, dynamic> item,
+    List<Map<String, dynamic>> data,
+  ) async {
     final path = item['path']?.toString() ?? '';
     if (path.isEmpty) return;
-    if (!selected.contains(path)) {
-      selectOnly(path);
-      return;
-    }
 
-    final audioExts = <String>{
-      'mp3',
-      'flac',
-      'aac',
-      'wav',
-      'ogg',
-      'opus',
-      'wma',
-      'ape',
-      'm4a'
-    };
-
-    String normalizeExt(String raw) {
-      var s = raw.trim().toLowerCase();
-      if (s.startsWith('.')) s = s.substring(1);
-      return s;
-    }
-
-    String extFor(Map<String, dynamic> e) {
-      final extRaw = e['ext']?.toString() ?? '';
-      final ext = normalizeExt(extRaw);
-      if (ext.isNotEmpty) return ext;
-      final name = e['name']?.toString() ?? '';
-      final parts = name.split('.');
-      if (parts.length <= 1) return '';
-      return normalizeExt(parts.last);
-    }
-
-    bool isAudio(Map<String, dynamic> e) {
-      if (e['type']?.toString() == 'dir') return false;
-      final ext = extFor(e);
-      return audioExts.contains(ext);
-    }
-
-    final src =
-        (searchScope.value != 'current' && searchQuery.value.trim().isNotEmpty)
-        ? globalSearchItems
-        : items;
-    final playlistSrc = src.where(isAudio).toList(growable: false);
+    final playlistSrc = data.where(_isAudioItem).toList(growable: false);
     if (playlistSrc.isEmpty) return;
 
     final startSrcIndex = playlistSrc.indexWhere(
@@ -589,45 +591,12 @@ extension FileControllerOpen on FileController {
     );
     if (startSrcIndex < 0) return;
 
-    MusicListItem toMusicItem(Map<String, dynamic> e) {
-      final name = e['name']?.toString() ?? '';
-      final fullPath = e['path']?.toString() ?? '';
-      final ext = extFor(e);
-      final slash = fullPath.lastIndexOf('/');
-      final basePath = slash > 0 ? fullPath.substring(0, slash) : '';
-      return MusicListItem(
-        id: 0,
-        path: basePath,
-        filename: name,
-        fileHash: '',
-        title: '',
-        artist: '',
-        album: '',
-        year: '',
-        genre: '',
-        duration: 0,
-        size: (e['size'] as num?)?.toInt() ?? 0,
-        ext: ext,
-        hasInnerCover: 0,
-        showType: 'file_browser',
-        musicCount: 0,
-        isFavorite: false,
-        isFromFile: true,
-        ctime: null,
-        mtime: null,
-        birthtime: null,
-        firstFilePath: '',
-        fullPath: fullPath,
-        bitrate: null,
-        sampleRate: null,
-        bitDepth: null,
-      );
-    }
-
-    final musicPlaylist = playlistSrc.map(toMusicItem).toList(growable: false);
+    final musicPlaylist = playlistSrc
+        .map(_musicItemFromFileItem)
+        .toList(growable: false);
     final startItem = musicPlaylist[startSrcIndex];
 
-    if (Get.isRegistered<PcHomeController>()) {
+    if (DeviceUtils.isDesktop && Get.isRegistered<PcHomeController>()) {
       final home = Get.find<PcHomeController>();
       home.openApp(
         windowId: 'music',
@@ -642,6 +611,23 @@ extension FileControllerOpen on FileController {
       startItem: startItem,
       autoPlay: true,
     );
+  }
+
+  Future<void> handleAudioIconTap(Map<String, dynamic> item) async {
+    if (!DeviceUtils.isDesktop) return;
+
+    final path = item['path']?.toString() ?? '';
+    if (path.isEmpty) return;
+    if (!selected.contains(path)) {
+      selectOnly(path);
+      return;
+    }
+
+    final src =
+        (searchScope.value != 'current' && searchQuery.value.trim().isNotEmpty)
+        ? globalSearchItems
+        : items;
+    await playAudioFromItem(item, src);
   }
 
   /// 处理文件或文件夹的点击事件
@@ -703,6 +689,8 @@ extension FileControllerOpen on FileController {
         if (index >= 0) {
           AppRoutes.toVideoPlayer(playlist: videos, initialIndex: index);
         }
+      } else if (_isAudioItem(item)) {
+        await playAudioFromItem(item, data);
       } else if (_isTxtItem(item)) {
         await _openTxtReaderFromItem(item);
       } else if (_isTextItem(item)) {
