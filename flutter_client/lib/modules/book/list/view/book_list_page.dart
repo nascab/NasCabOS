@@ -12,6 +12,7 @@ import 'parts/book_list_multi_select_bottom_bar.dart';
 import 'parts/book_list_top_bar.dart';
 import '../../../base/components/custom_no_data.dart';
 import '../../../base/components/custom_letter_filter.dart';
+import '../../../home/views/pc_components/pc_app_window.dart';
 
 class BookListPage extends StatefulWidget {
   final String type;
@@ -461,6 +462,8 @@ class BookSeriesOverlay extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final customColors = Theme.of(context).extension<CustomColors>();
+    // PC 窗口左上角有红绿灯按钮（x 12~64），避免返回按钮与其重叠
+    final isPcWindow = PcWindowScope.of(context) != null;
     return Positioned.fill(
       child: Material(
         color: customColors?.mainContentBgColor,
@@ -469,7 +472,10 @@ class BookSeriesOverlay extends StatelessWidget {
             children: [
               Container(
                 height: 40,
-                padding: const EdgeInsets.symmetric(horizontal: 8),
+                padding: EdgeInsets.only(
+                  left: isPcWindow ? 72 : 8,
+                  right: 8,
+                ),
                 decoration: BoxDecoration(
                   border: Border(
                     bottom: BorderSide(color: Get.theme.dividerColor),
