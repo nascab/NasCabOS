@@ -22,10 +22,7 @@ class NotesEditorPane extends StatelessWidget {
       final scheme = theme.colorScheme;
       final note = controller.currentNote.value;
       final showingTrash = controller.showingTrash.value;
-      final saving = controller.savingNote.value;
-      final loadingNoteDetail = controller.loadingNoteDetail.value;
       final editorVersion = controller.editorVersion.value;
-      final showSaveFailureWarning = controller.showSaveFailureWarning.value;
       if (note == null) {
         return CustomNoData(
           text: showingTrash
@@ -89,8 +86,12 @@ class NotesEditorPane extends StatelessWidget {
               ],
             ),
           ),
-          if (showSaveFailureWarning)
-            Container(
+          Obx(() {
+            if (!controller.showSaveFailureWarning.value) {
+              return const SizedBox.shrink();
+            }
+            final saving = controller.savingNote.value;
+            return Container(
               width: double.infinity,
               margin: const EdgeInsets.fromLTRB(18, 0, 18, 10),
               padding: const EdgeInsets.all(14),
@@ -140,7 +141,8 @@ class NotesEditorPane extends StatelessWidget {
                   ),
                 ],
               ),
-            ),
+            );
+          }),
           Container(
             alignment: Alignment.centerLeft,
             color: scheme.surfaceContainerHighest,
@@ -161,9 +163,14 @@ class NotesEditorPane extends StatelessWidget {
           ),
           SizedBox(
             height: 1,
-            child: saving || loadingNoteDetail
-                ? const LinearProgressIndicator(minHeight: 1)
-                : const SizedBox.shrink(),
+            child: Obx(() {
+              final busy =
+                  controller.savingNote.value ||
+                  controller.loadingNoteDetail.value;
+              return busy
+                  ? const LinearProgressIndicator(minHeight: 1)
+                  : const SizedBox.shrink();
+            }),
           ),
           Expanded(
             child: Stack(
@@ -175,6 +182,8 @@ class NotesEditorPane extends StatelessWidget {
                       key: ValueKey(editorVersion),
                       child: QuillEditor.basic(
                         controller: controller.quillController,
+                        focusNode: controller.editorFocusNode,
+                        scrollController: controller.editorScrollController,
                         config: controller.buildEditorConfig(theme: theme),
                       ),
                     ),

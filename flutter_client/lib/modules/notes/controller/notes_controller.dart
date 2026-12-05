@@ -74,6 +74,12 @@ class NotesController extends GetxController {
   final TextEditingController searchController = TextEditingController();
   final TextEditingController titleController = TextEditingController();
 
+  /// Must stay stable across rebuilds: `QuillEditor.basic` creates a brand new
+  /// [FocusNode]/[ScrollController] on every build, which makes the editor
+  /// lose focus (cursor disappears) whenever the pane rebuilds.
+  final FocusNode editorFocusNode = FocusNode();
+  final ScrollController editorScrollController = ScrollController();
+
   Timer? _searchDebounce;
   Timer? _saveDebounce;
   StreamSubscription? _docSub;
@@ -154,6 +160,8 @@ class NotesController extends GetxController {
     _docSub?.cancel();
     searchController.dispose();
     titleController.dispose();
+    editorFocusNode.dispose();
+    editorScrollController.dispose();
     quillController.dispose();
     super.onClose();
   }
@@ -170,6 +178,9 @@ class NotesController extends GetxController {
       }
       _handleEditorChanged();
     });
+    if (editorScrollController.hasClients) {
+      editorScrollController.jumpTo(0);
+    }
     editorVersion.value += 1;
   }
 
