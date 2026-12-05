@@ -148,6 +148,7 @@ void _runNasCabApp({
 }) {
   runApp(
     GetMaterialApp(
+      showSemanticsDebugger: false,
       navigatorKey: Get.key,
       title: 'NasCabOS',
       theme: lightTheme.copyWith(

@@ -1,6 +1,7 @@
 import 'dart:ui';
 
 import 'package:NasCabOS/core/theme/custom_colors.dart';
+import 'package:NasCabOS/core/theme/dark_theme.dart';
 import 'package:NasCabOS/utils/device_utils.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
@@ -230,95 +231,99 @@ class _MusicPlayCtrlFullScreenSheetState
                 fit: BoxFit.cover,
               ),
             );
-      final customColors = Theme.of(context).extension<CustomColors>();
-      return PopScope(
-        canPop: false,
-        onPopInvoked: (didPop) {
-          if (didPop) return;
-          widget.onClose();
-        },
-        child: Material(
-          color: customColors?.leftTreeBgColor,
-          child: Stack(
-            children: [
-              Positioned.fill(
-                child: Opacity(
-                  opacity: 0.2,
-                  child: ImageFiltered(
-                    imageFilter: ImageFilter.blur(sigmaX: 50, sigmaY: 50),
-                    child: bgImage,
-                  ),
-                ),
-              ),
-              Positioned.fill(
-                child: Container(color: Colors.black.withValues(alpha: 0.15)),
-              ),
-              Column(
-                children: [
-                  MusicPlayCtrlFullScreenHeader(
-                    onClose: widget.onClose,
-                    height: isNarrow ? 60 : 96,
-                    topPadding: isNarrow ? 12 : 40,
-                  ),
-                  Expanded(
-                    child: MusicPlayCtrlFullScreenBody(
-                      isPlaying: isPlaying,
-                      coverUrl: coverUrl,
-                      discAsset: discAsset,
-                      musicPath: musicPath,
-                      trackDuration: duration,
-                      onToggleFavorite: canIndexActions && !_favoriteLoading
-                          ? () => _toggleFavorite(controller, item)
-                          : null,
-                      favoriteLoading: _favoriteLoading,
-                      isFavorite: item.isFavorite,
-                      onNextDiscStyle: () => _nextDiscStyle(controller),
-                      onShowProperties: () => _showFileProperties(item),
-                      onShowPlaylist: () => _showPlaylistDrawer(controller),
-                      title: item.displayTitle,
-                      album: item.album.trim(),
-                      artist: item.artist.trim(),
-                      lyrics: lyrics,
-                      position: position,
-                      onSeekTo: controller.seekTo,
+      final customColors = darkTheme.extension<CustomColors>();
+      // 全屏播放界面固定使用暗色主题，不跟随应用主题
+      return Theme(
+        data: darkTheme,
+        child: PopScope(
+          canPop: false,
+          onPopInvoked: (didPop) {
+            if (didPop) return;
+            widget.onClose();
+          },
+          child: Material(
+            color: customColors?.leftTreeBgColor,
+            child: Stack(
+              children: [
+                Positioned.fill(
+                  child: Opacity(
+                    opacity: 0.2,
+                    child: ImageFiltered(
+                      imageFilter: ImageFilter.blur(sigmaX: 50, sigmaY: 50),
+                      child: bgImage,
                     ),
                   ),
-                  MusicPlayCtrlFullScreenBottomBar(
-                    controller: controller,
-                    item: item,
-                    isPlaying: isPlaying,
-                    discAsset: discAsset,
-                    position: position,
-                    duration: duration,
-                    buffered: buffered,
-                    loopIcon: _loopModeIcon(loopMode),
-                    loopMode: loopMode,
-                    volume: volume,
-                    favoriteLoading: _favoriteLoading,
-                    coverUrl: bottomCoverUrl,
-                    onToggleFavorite: canIndexActions
-                        ? () => _toggleFavorite(controller, item)
-                        : null,
-                    onToggleLoopMode: () =>
-                        controller.setLoopMode(_nextLoopMode(loopMode)),
-                    onPrev: controller.playPrevious,
-                    onNext: controller.playNext,
-                    onPlayPause: () {
-                      if (isPlaying) {
-                        controller.pause();
-                      } else {
-                        controller.play();
-                      }
-                    },
-                    onAddToPlayList: canIndexActions
-                        ? () => _addToPlayList(item)
-                        : null,
-                    onVolumeChanged: controller.setVolume,
-                    onSeekTo: controller.seekTo,
-                  ),
-                ],
-              ),
-            ],
+                ),
+                Positioned.fill(
+                  child: Container(color: Colors.black.withValues(alpha: 0.15)),
+                ),
+                Column(
+                  children: [
+                    MusicPlayCtrlFullScreenHeader(
+                      onClose: widget.onClose,
+                      height: isNarrow ? 60 : 96,
+                      topPadding: isNarrow ? 12 : 40,
+                    ),
+                    Expanded(
+                      child: MusicPlayCtrlFullScreenBody(
+                        isPlaying: isPlaying,
+                        coverUrl: coverUrl,
+                        discAsset: discAsset,
+                        musicPath: musicPath,
+                        trackDuration: duration,
+                        onToggleFavorite: canIndexActions && !_favoriteLoading
+                            ? () => _toggleFavorite(controller, item)
+                            : null,
+                        favoriteLoading: _favoriteLoading,
+                        isFavorite: item.isFavorite,
+                        onNextDiscStyle: () => _nextDiscStyle(controller),
+                        onShowProperties: () => _showFileProperties(item),
+                        onShowPlaylist: () => _showPlaylistDrawer(controller),
+                        title: item.displayTitle,
+                        album: item.album.trim(),
+                        artist: item.artist.trim(),
+                        lyrics: lyrics,
+                        position: position,
+                        onSeekTo: controller.seekTo,
+                      ),
+                    ),
+                    MusicPlayCtrlFullScreenBottomBar(
+                      controller: controller,
+                      item: item,
+                      isPlaying: isPlaying,
+                      discAsset: discAsset,
+                      position: position,
+                      duration: duration,
+                      buffered: buffered,
+                      loopIcon: _loopModeIcon(loopMode),
+                      loopMode: loopMode,
+                      volume: volume,
+                      favoriteLoading: _favoriteLoading,
+                      coverUrl: bottomCoverUrl,
+                      onToggleFavorite: canIndexActions
+                          ? () => _toggleFavorite(controller, item)
+                          : null,
+                      onToggleLoopMode: () =>
+                          controller.setLoopMode(_nextLoopMode(loopMode)),
+                      onPrev: controller.playPrevious,
+                      onNext: controller.playNext,
+                      onPlayPause: () {
+                        if (isPlaying) {
+                          controller.pause();
+                        } else {
+                          controller.play();
+                        }
+                      },
+                      onAddToPlayList: canIndexActions
+                          ? () => _addToPlayList(item)
+                          : null,
+                      onVolumeChanged: controller.setVolume,
+                      onSeekTo: controller.seekTo,
+                    ),
+                  ],
+                ),
+              ],
+            ),
           ),
         ),
       );
