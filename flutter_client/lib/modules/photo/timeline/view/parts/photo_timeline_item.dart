@@ -97,13 +97,17 @@ class _PhotoTimelineItemState extends State<PhotoTimelineItem> {
                 children: [
                   Expanded(
                     child: _hover
-                        ? Text(
-                            widget.item.filename,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 10,
+                        ? Tooltip(
+                            message: widget.item.filename,
+                            waitDuration: const Duration(milliseconds: 200),
+                            child: Text(
+                              widget.item.filename,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 10,
+                              ),
                             ),
                           )
                         : const SizedBox(),
