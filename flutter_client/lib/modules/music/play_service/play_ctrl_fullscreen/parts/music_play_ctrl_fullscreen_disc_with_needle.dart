@@ -84,22 +84,29 @@ class _MusicPlayCtrlFullScreenDiscWithNeedleState
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
 
+    Widget defaultCover() => Image.asset(
+      'assets/music/icons/default_cover.jpg',
+      fit: BoxFit.cover,
+    );
+
     Widget cover() {
       if (widget.coverUrl.trim().isEmpty) {
-        return Image.asset(
-          'assets/music/icons/default_cover.jpg',
-          fit: BoxFit.cover,
-        );
+        return defaultCover();
       }
-      return CustomExtendedImage(
-        imageUrl: widget.coverUrl,
-        fit: BoxFit.cover,
-        showLoading: false,
-        borderRadius: 0,
-        errorBuilder: (context, error, stackTrace) => Image.asset(
-          'assets/music/icons/default_cover.jpg',
-          fit: BoxFit.cover,
-        ),
+      // 先垫默认封面：网络封面加载完成前/失败时不会露出灰底
+      return Stack(
+        fit: StackFit.expand,
+        children: [
+          defaultCover(),
+          CustomExtendedImage(
+            imageUrl: widget.coverUrl,
+            fit: BoxFit.cover,
+            showLoading: false,
+            borderRadius: 0,
+            errorBuilder: (context, error, stackTrace) =>
+                const SizedBox.shrink(),
+          ),
+        ],
       );
     }
 

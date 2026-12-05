@@ -858,6 +858,15 @@ class _CustomExtendedImageState extends State<CustomExtendedImage> {
   @override
   Widget build(BuildContext context) {
     Widget buildErrorPlaceholder() {
+      // 加载失败/地址为空时优先使用调用方传入的兜底组件，
+      // 否则统一回退到 404 占位图（而不是把 404 图当成兜底结果）。
+      if (widget.errorBuilder != null) {
+        return widget.errorBuilder!(
+          context,
+          Exception('image_load_failed'),
+          null,
+        );
+      }
       return Image.asset(
         'assets/icons/404.png',
         width: widget.width,
@@ -866,9 +875,6 @@ class _CustomExtendedImageState extends State<CustomExtendedImage> {
         // filterQuality: FilterQuality.high, // 高画质滤波，解决缩放锯齿
         // isAntiAlias: true, // 显式开启抗锯齿（Flutter 3.10+支持）
         errorBuilder: (context, error, stackTrace) {
-          if (widget.errorBuilder != null) {
-            return widget.errorBuilder!(context, error, stackTrace);
-          }
           return Icon(
             Icons.broken_image_outlined,
             size: ((widget.width ?? widget.height ?? 48) * 0.8)
