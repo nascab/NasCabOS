@@ -520,8 +520,12 @@ class MusicAudioCacheService {
       }
       localProxyBase ??= await LocalWebAssetServer.instance.acquire();
       proxyAcquired = true;
+      // 整曲缓存是整文件下载，绕开视频 Range 内存缓存，避免整首音频被 ingest 进内存。
+      final rawQuery = remote.query.trim().isEmpty
+          ? '$nascabNoRangeCacheQueryKey=1'
+          : '${remote.query}&$nascabNoRangeCacheQueryKey=1';
       return localProxyBase!
-          .replace(path: remote.path, query: remote.query)
+          .replace(path: remote.path, query: rawQuery)
           .toString();
     }
 

@@ -448,8 +448,13 @@ class BookLocalCacheService extends GetxService {
         uri.origin.trim() == ApiController.p2pBaseUrl) {
       try {
         final proxyBase = await LocalWebAssetServer.instance.acquire();
+        // 图书缓存是整文件下载，不需要视频 Range 内存缓存：显式跳过，
+        // 否则本地代理会把整本书 ingest 进 VideoRangeCacheManager 的 1GB 内存块缓存。
+        final rawQuery = (uri.hasQuery && uri.query.trim().isNotEmpty)
+            ? '${uri.query}&$nascabNoRangeCacheQueryKey=1'
+            : '$nascabNoRangeCacheQueryKey=1';
         effectiveUrl = proxyBase
-            .replace(path: uri.path, query: uri.hasQuery ? uri.query : null)
+            .replace(path: uri.path, query: rawQuery)
             .toString();
       } catch (_) {
         effectiveUrl = url;

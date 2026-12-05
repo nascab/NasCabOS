@@ -12,9 +12,18 @@ extension FileControllerOpen on FileController {
     return Uri.base.resolve(normalized).toString();
   }
 
-  String _proxyUrlToLocal(Uri localBase, String remoteUrl) {
+  String _proxyUrlToLocal(
+    Uri localBase,
+    String remoteUrl, {
+    bool noRangeCache = false,
+  }) {
     final u = Uri.parse(remoteUrl);
-    return localBase.replace(path: u.path, query: u.query).toString();
+    final rawQuery = noRangeCache
+        ? (u.query.trim().isEmpty
+              ? '$nascabNoRangeCacheQueryKey=1'
+              : '${u.query}&$nascabNoRangeCacheQueryKey=1')
+        : u.query;
+    return localBase.replace(path: u.path, query: rawQuery).toString();
   }
 
   Future<({String url, bool needsRelease})> _buildEbookReaderUrl({
@@ -82,7 +91,12 @@ extension FileControllerOpen on FileController {
     }
 
     final localBase = await LocalWebAssetServer.instance.acquire();
-    final proxied = _proxyUrlToLocal(localBase, remoteFileUrl);
+    // Office 预览会整文件拉取，绕开视频 Range 内存缓存。
+    final proxied = _proxyUrlToLocal(
+      localBase,
+      remoteFileUrl,
+      noRangeCache: true,
+    );
     return (
       url: localBase
           .replace(path: endpoint, queryParameters: {'fileUrl': proxied})
