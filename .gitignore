@@ -11,3 +11,4 @@ logs/**/*
 .env
 flutter_client/android/nascabos-pwd-nascab.jks
 electron_server/onnx_models/faces/insightFace/model.onnx
+.trae/
