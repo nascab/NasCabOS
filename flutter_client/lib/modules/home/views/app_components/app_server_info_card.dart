@@ -6,6 +6,7 @@ import 'app_wallpaper_picker_view.dart';
 import '../../../../core/user/current_user_controller.dart';
 import '../../../../core/api/api_controller.dart';
 import '../../../base/components/custom_divider.dart';
+import '../../../base/components/server_platform_icon.dart';
 import '../../../message/views/message_center_view.dart';
 import '../../../../utils/device_utils.dart';
 
@@ -38,23 +39,9 @@ class AppServerInfoCard extends StatelessWidget {
                 children: [
                   Obx(() {
                     final server = controller.currentServer;
-                    final platform =
-                        server?.serverPlatform.toLowerCase() ?? 'linux';
-                    String iconPath = 'assets/home/server_linux.png';
-                    if (platform.contains('win')) {
-                      iconPath = 'assets/home/server_windows.png';
-                    }
-                    if (platform.contains('mac') ||
-                        platform.contains('darwin')) {
-                      iconPath = 'assets/home/server_mac.png';
-                    }
-
-                    return Image.asset(
-                      iconPath,
-                      width: 48,
-                      height: 48,
-                      errorBuilder: (context, error, stackTrace) =>
-                          const Icon(Icons.dns, size: 48),
+                    return ServerPlatformIcon(
+                      platform: server?.serverPlatform,
+                      size: 48,
                     );
                   }),
                   const SizedBox(width: 16),

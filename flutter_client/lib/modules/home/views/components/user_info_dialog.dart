@@ -10,6 +10,7 @@ import '../../../../core/user/current_user_controller.dart';
 import '../../../../core/routes/app_routes.dart';
 import '../../../../utils/toast_util.dart';
 import '../../../../utils/clipboard_util.dart';
+import '../../../base/components/server_platform_icon.dart';
 import '../../../auth/beans/server_info_bean.dart';
 import '../../../auth/service/server_storage_service.dart';
 import '../../../music/play_service/controller/music_play_service_controller.dart';
@@ -194,8 +195,9 @@ class _UserInfoDialogState extends State<UserInfoDialog> {
                         context,
                         platformLabel,
                         currentServer?.getPlatformFriendlyName() ?? 'Unknown',
-                        icon: _getPlatformIconPath(
-                          currentServer?.serverPlatform,
+                        icon: ServerPlatformIcon(
+                          platform: currentServer?.serverPlatform,
+                          size: 18,
                         ),
                       ),
                       Obx(
@@ -393,7 +395,7 @@ class _UserInfoDialogState extends State<UserInfoDialog> {
     BuildContext context,
     String label,
     String value, {
-    String? icon,
+    Widget? icon,
     Widget? trailing,
     bool wrapTooltip = false,
     bool copyable = false,
@@ -514,19 +516,6 @@ class _UserInfoDialogState extends State<UserInfoDialog> {
       if (v == null || v < 0 || v > 255) return false;
     }
     return true;
-  }
-
-  String _getPlatformIconPath(String? platform) {
-    switch (platform?.toLowerCase()) {
-      case 'darwin':
-        return 'assets/home/server_mac.png';
-      case 'win32':
-        return 'assets/home/server_windows.png';
-      case 'linux':
-        return 'assets/home/server_linux.png';
-      default:
-        return 'assets/home/server_linux.png';
-    }
   }
 
   void _handleLogout() {
@@ -650,7 +639,7 @@ class _UserInfoDialogState extends State<UserInfoDialog> {
 class _InfoRow extends StatefulWidget {
   final String label;
   final String value;
-  final String? icon;
+  final Widget? icon;
   final Widget? trailing;
   final bool wrapTooltip;
   final bool copyable;
@@ -726,7 +715,7 @@ class _InfoRowState extends State<_InfoRow> {
                   : CrossAxisAlignment.center,
               children: [
                 if (widget.icon != null) ...[
-                  Image.asset(widget.icon!, width: 18, height: 18),
+                  widget.icon!,
                   const SizedBox(width: 6),
                 ],
                 Flexible(child: valueText),

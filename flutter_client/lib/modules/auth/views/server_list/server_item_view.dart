@@ -1,10 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import '../../beans/server_info_bean.dart';
-import '../../../../utils/dimens_util.dart';
 
-import '../../../../core/theme/custom_colors.dart';
+import '../auth_apple_widgets.dart';
 import '../../../../modules/base/components/custom_tag.dart';
+import '../../../../modules/base/components/server_platform_icon.dart';
 
 /// 服务器列表项组件
 class ServerItemView extends StatelessWidget {
@@ -23,24 +23,35 @@ class ServerItemView extends StatelessWidget {
     this.showMoveToTop = false,
   });
 
+  static const double _radius = 14;
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final customColors = Theme.of(context).extension<CustomColors>();
     final pairCode = (serverItem.pairCode ?? '').trim();
+    final secondaryStyle = TextStyle(
+      fontSize: 13,
+      color: theme.colorScheme.onSurface.withValues(alpha: 0.6),
+    );
 
     return Container(
-      margin: const EdgeInsets.fromLTRB(16, 2, 16, 0),
+      margin: const EdgeInsets.fromLTRB(16, 2, 16, 6),
       child: Card(
+        elevation: 0,
+        margin: EdgeInsets.zero,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(DimensUtil.nestedCardRadius),
+          borderRadius: BorderRadius.circular(_radius),
+          side: BorderSide(
+            width: 0.5,
+            color: AuthAppleStyle.hairline(context),
+          ),
         ),
-        color: customColors!.nestedCardColor,
+        color: AuthAppleStyle.insetFill(context),
         child: InkWell(
           onTap: onTap,
-          borderRadius: BorderRadius.circular(DimensUtil.nestedCardRadius),
+          borderRadius: BorderRadius.circular(_radius),
           child: Padding(
-            padding: const EdgeInsets.all(16),
+            padding: const EdgeInsets.all(14),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -48,17 +59,19 @@ class ServerItemView extends StatelessWidget {
                 Row(
                   children: [
                     // 服务器平台小图标
-                    Image.asset(
-                      _getPlatformIcon(serverItem.serverPlatform),
-                      width: 24,
-                      height: 24,
+                    ServerPlatformIcon(
+                      platform: serverItem.serverPlatform,
+                      size: 22,
                     ),
                     const SizedBox(width: 8),
                     // 本机 提示标签
                     if (serverItem.isLocalServer)
                       CustomTag(
                         text: 'server_localServer'.tr,
-                        backgroundColor: theme.colorScheme.secondary,
+                        backgroundColor: theme.colorScheme.secondary
+                            .withValues(alpha: 0.9),
+                        borderRadius: 6,
+                        fontSize: 11,
                       ),
                     Expanded(
                       child: Text(
@@ -67,9 +80,9 @@ class ServerItemView extends StatelessWidget {
                             (serverItem.serverName.isNotEmpty
                                 ? ' (${serverItem.serverName})'
                                 : ''),
-                        style: TextStyle(
-                          fontSize: 16,
-                          fontWeight: FontWeight.bold,
+                        style: const TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w600,
                         ),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
@@ -79,10 +92,10 @@ class ServerItemView extends StatelessWidget {
                     // 选择箭头（自动发现）或更多菜单（已保存）
                     if (serverItem.isAutoScanned)
                       Icon(
-                        Icons.arrow_forward_ios,
-                        size: 16,
+                        Icons.chevron_right_rounded,
+                        size: 18,
                         color: theme.colorScheme.onSurface.withValues(
-                          alpha: 0.6,
+                          alpha: 0.4,
                         ),
                       )
                     else
@@ -91,10 +104,10 @@ class ServerItemView extends StatelessWidget {
                         tooltip: "",
                         padding: EdgeInsets.zero,
                         icon: SizedBox(
-                          width: 30,
-                          height: 30,
+                          width: 28,
+                          height: 28,
                           child: Icon(
-                            Icons.more_vert,
+                            Icons.more_horiz_rounded,
                             size: 20,
                             color: theme.colorScheme.onSurface.withValues(
                               alpha: 0.5,
@@ -185,7 +198,7 @@ class ServerItemView extends StatelessWidget {
                       ),
                   ],
                 ),
-                const SizedBox(height: 4),
+                const SizedBox(height: 6),
                 // 服务器地址（开启启动自动登录时，左侧显示闪电标识图标）
                 Row(
                   children: [
@@ -194,7 +207,7 @@ class ServerItemView extends StatelessWidget {
                         message: 'server_auto_login'.tr,
                         child: Icon(
                           Icons.bolt_rounded,
-                          size: 16,
+                          size: 15,
                           color: theme.colorScheme.primary,
                         ),
                       ),
@@ -203,12 +216,7 @@ class ServerItemView extends StatelessWidget {
                     Expanded(
                       child: Text(
                         serverItem.isP2p ? 'P2P' : serverItem.serverUrl,
-                        style: TextStyle(
-                          fontSize: 14,
-                          color: theme.colorScheme.onSurface.withValues(
-                            alpha: 0.7,
-                          ),
-                        ),
+                        style: secondaryStyle,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                       ),
@@ -221,10 +229,7 @@ class ServerItemView extends StatelessWidget {
                     'server_pair_code_display'.trParams({
                       'code': _maskPairCode(pairCode),
                     }),
-                    style: TextStyle(
-                      fontSize: 14,
-                      color: theme.colorScheme.onSurface.withValues(alpha: 0.7),
-                    ),
+                    style: secondaryStyle,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                   ),
@@ -239,20 +244,15 @@ class ServerItemView extends StatelessWidget {
                           '${serverItem.p2pRelayPreferred
                               ? 'remote_pref_relay_first'.tr
                               : 'remote_pref_direct_first'.tr}',
-                          style: TextStyle(
-                            fontSize: 14,
-                            color: theme.colorScheme.onSurface.withValues(
-                              alpha: 0.7,
-                            ),
-                          ),
+                          style: secondaryStyle,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                         ),
                       ),
                       const SizedBox(width: 4),
                       SizedBox(
-                        width: 28,
-                        height: 28,
+                        width: 26,
+                        height: 26,
                         child: Tooltip(
                           message: 'edit'.tr,
                           child: InkWell(
@@ -260,7 +260,7 @@ class ServerItemView extends StatelessWidget {
                             customBorder: const CircleBorder(),
                             child: Icon(
                               Icons.edit,
-                              size: 16,
+                              size: 15,
                               color: theme.colorScheme.onSurface.withValues(
                                 alpha: 0.5,
                               ),
@@ -276,10 +276,7 @@ class ServerItemView extends StatelessWidget {
                 if (serverItem.username != null)
                   Text(
                     _getShowUsername(),
-                    style: TextStyle(
-                      fontSize: 14,
-                      color: theme.colorScheme.onSurface.withValues(alpha: 0.7),
-                    ),
+                    style: secondaryStyle,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                   ),
@@ -296,20 +293,6 @@ class ServerItemView extends StatelessWidget {
       return '${'username'.tr}:${serverItem.username}';
     }
     return "";
-  }
-
-  /// 根据服务器平台获取对应的图标路径
-  String _getPlatformIcon(String platform) {
-    switch (platform.toLowerCase()) {
-      case 'darwin':
-        return 'assets/home/server_mac.png';
-      case 'win32':
-        return 'assets/home/server_windows.png';
-      case 'linux':
-        return 'assets/home/server_linux.png';
-      default:
-        return 'assets/home/server_linux.png'; // 默认使用linux图标
-    }
   }
 
   String _maskPairCode(String code) {

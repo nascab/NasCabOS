@@ -30,6 +30,7 @@ class CustomAuthHeader extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final isMobile = DeviceUtils.isPhone(context);
+    final isDark = theme.brightness == Brightness.dark;
 
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -40,27 +41,42 @@ class CustomAuthHeader extends StatelessWidget {
             20,
             20 + (isMobile ? context.mediaQueryPadding.top : 0),
             20,
-            bottom != null ? 4 : 20,
+            bottom != null ? 4 : 18,
           ),
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.center,
             children: [
-              // 返回按钮
+              // 返回按钮：圆形淡色底 + 雪佛龙图标
               if (onBack != null) ...[
-                IconButton(
-                  onPressed: onBack,
-                  icon: Icon(
-                    Icons.arrow_back,
-                    color: theme.colorScheme.onSurface,
-                    size: 24,
+                Material(
+                  color: isDark
+                      ? Colors.white.withValues(alpha: 0.08)
+                      : Colors.black.withValues(alpha: 0.05),
+                  shape: const CircleBorder(),
+                  clipBehavior: Clip.antiAlias,
+                  child: InkWell(
+                    onTap: onBack,
+                    child: SizedBox(
+                      width: 32,
+                      height: 32,
+                      child: Icon(
+                        Icons.chevron_left_rounded,
+                        color: theme.colorScheme.onSurface,
+                        size: 22,
+                      ),
+                    ),
                   ),
                 ),
                 const SizedBox(width: 12),
               ],
               // 图标
               if (icon != null) ...[
-                Icon(icon, color: theme.colorScheme.onSurface, size: 24),
-                const SizedBox(width: 12),
+                Icon(
+                  icon,
+                  color: theme.colorScheme.primary,
+                  size: 22,
+                ),
+                const SizedBox(width: 10),
               ],
               // 标题
               Expanded(
@@ -71,8 +87,8 @@ class CustomAuthHeader extends StatelessWidget {
                     Text(
                       title,
                       style: TextStyle(
-                        fontSize: 18,
-                        fontWeight: FontWeight.bold,
+                        fontSize: 20,
+                        fontWeight: FontWeight.w600,
                         color: theme.colorScheme.onSurface,
                       ),
                     ),
@@ -81,9 +97,9 @@ class CustomAuthHeader extends StatelessWidget {
                       Text(
                         subtitle!.trim(),
                         style: TextStyle(
-                          fontSize: 12,
+                          fontSize: 13,
                           color: theme.colorScheme.onSurface.withValues(
-                            alpha: 0.7,
+                            alpha: 0.6,
                           ),
                         ),
                       ),
@@ -98,14 +114,16 @@ class CustomAuthHeader extends StatelessWidget {
         ),
         // 标题行下方的附加内容（位于分割线之上）
         if (bottom != null) bottom!,
-        // 分割线
+        // 分割线：发丝线
         if (showDivider)
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 20),
             child: CustomDivider(
-              color: theme.dividerColor,
-              height: 1,
-              thickness: 1,
+              color: isDark
+                  ? Colors.white.withValues(alpha: 0.12)
+                  : Colors.black.withValues(alpha: 0.08),
+              height: 0.5,
+              thickness: 0.5,
             ),
           ),
       ],

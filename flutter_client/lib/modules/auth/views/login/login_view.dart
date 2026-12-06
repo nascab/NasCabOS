@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import '../../../../modules/base/components.dart';
 import '../../../../core/theme/dark_theme.dart';
+import '../auth_apple_widgets.dart';
 import 'login_controller.dart';
 import '../../../../core/bg/background_controller.dart';
 import '../../../../utils/dimens_util.dart';
@@ -146,142 +147,142 @@ class LoginView extends GetView<LoginController> {
         margin: isMobile
             ? EdgeInsets.zero
             : const EdgeInsets.symmetric(horizontal: 20, vertical: 20),
-        decoration: BoxDecoration(
-          color: theme.scaffoldBackgroundColor.withValues(alpha: 0.6),
-          borderRadius: BorderRadius.circular(
-            DimensUtil.authCenterCardRadius(context),
-          ),
-        ),
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              CustomAuthHeader(
-                title: controller.welcomeTitle.value.isNotEmpty
-                    ? controller.welcomeTitle.value
-                    : 'auth_welcome_title'.tr,
-                subtitle: controller.connectedHostName.value.isNotEmpty
-                    ? 'auth_connected_host'.trParams({
-                        'host': controller.connectedHostName.value,
-                      })
-                    : null,
-                actions: kIsWeb
-                    ? [
-                        CustomLanguageSelector(
-                          iconColor: theme.colorScheme.onSurface.withValues(
-                            alpha: 0.8,
+        child: AuthGlassCard(
+          radius: DimensUtil.authCenterCardRadius(context),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                CustomAuthHeader(
+                  title: controller.welcomeTitle.value.isNotEmpty
+                      ? controller.welcomeTitle.value
+                      : 'auth_welcome_title'.tr,
+                  subtitle: controller.connectedHostName.value.isNotEmpty
+                      ? 'auth_connected_host'.trParams({
+                          'host': controller.connectedHostName.value,
+                        })
+                      : null,
+                  actions: kIsWeb
+                      ? [
+                          CustomLanguageSelector(
+                            iconColor: theme.colorScheme.onSurface.withValues(
+                              alpha: 0.8,
+                            ),
+                            tooltip: 'language'.tr,
                           ),
-                          tooltip: 'language'.tr,
-                        ),
-                      ]
-                    : null,
-              ),
-              Padding(
-                padding: const EdgeInsets.all(20),
-                child: AutofillGroup(
-                  child: Form(
-                    key: controller.formKey,
-                    child: Obx(() {
-                      final showOnlyPairCode =
-                          controller.showPairCodeInput.value &&
-                          controller.connectedHostName.value.isEmpty;
-                      return Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          if (controller.showPairCodeInput.value) ...[
-                            CustomTextField(
-                              controller: controller.pairCodeController,
-                              labelText: 'auth_pair_code_label'.tr,
-                              suffixIcon: Padding(
-                                padding: const EdgeInsets.only(right: 6),
-                                child: controller.isPairCodeConnecting.value
+                        ]
+                      : null,
+                ),
+                Padding(
+                  padding: const EdgeInsets.all(20),
+                  child: AutofillGroup(
+                    child: Form(
+                      key: controller.formKey,
+                      child: Obx(() {
+                        final showOnlyPairCode =
+                            controller.showPairCodeInput.value &&
+                            controller.connectedHostName.value.isEmpty;
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            if (controller.showPairCodeInput.value) ...[
+                              AuthAppleTextField(
+                                controller: controller.pairCodeController,
+                                labelText: 'auth_pair_code_label'.tr,
+                                suffixIcon: Padding(
+                                  padding: const EdgeInsets.only(right: 8),
+                                  child: controller.isPairCodeConnecting.value
+                                      ? const SizedBox(
+                                          width: 20,
+                                          height: 20,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 2,
+                                          ),
+                                        )
+                                      : TextButton(
+                                          onPressed:
+                                              controller.connectP2pByPairCode,
+                                          style: AuthAppleStyle.capsuleButton(
+                                            context,
+                                          ),
+                                          child: Text(
+                                            'auth_pair_code_connect'.tr,
+                                          ),
+                                        ),
+                                ),
+                              ),
+                              const SizedBox(height: 16),
+                            ],
+                            if (!showOnlyPairCode) ...[
+                              AuthAppleTextField(
+                                controller: controller.usernameController,
+                                labelText: 'username'.tr,
+                                autofillHints: const [AutofillHints.username],
+                                validator: (value) {
+                                  if (value == null || value.isEmpty) {
+                                    return 'server_add_username_required'.tr;
+                                  }
+                                  return null;
+                                },
+                              ),
+                              const SizedBox(height: 16),
+                              AuthAppleTextField(
+                                controller: controller.passwordController,
+                                labelText: 'password'.tr,
+                                obscureText: true,
+                                autofillHints: const [AutofillHints.password],
+                                validator: (value) {
+                                  if (value == null || value.isEmpty) {
+                                    return 'server_add_password_required'.tr;
+                                  }
+                                  return null;
+                                },
+                              ),
+                              const SizedBox(height: 12),
+                              if (!controller.isCompanySite.value)
+                                Align(
+                                  alignment: Alignment.centerRight,
+                                  child: GestureDetector(
+                                    onTap: () => controller.goToRecover(),
+                                    child: Text(
+                                      'auth_forgot_password'.tr,
+                                      style: TextStyle(
+                                        fontSize: 13,
+                                        color: theme.colorScheme.primary,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              const SizedBox(height: 24),
+                              AuthAppleButton(
+                                text: 'auth_login_button'.tr,
+                                onPressed: controller.isLoading.value
+                                    ? null
+                                    : controller.handleLogin,
+                                isDisabled: controller.isLoading.value,
+                                icon: controller.isLoading.value
                                     ? const SizedBox(
                                         width: 20,
                                         height: 20,
                                         child: CircularProgressIndicator(
                                           strokeWidth: 2,
+                                          valueColor:
+                                              AlwaysStoppedAnimation<Color>(
+                                                Colors.white,
+                                              ),
                                         ),
                                       )
-                                    : TextButton(
-                                        onPressed:
-                                            controller.connectP2pByPairCode,
-                                        child: Text(
-                                          'auth_pair_code_connect'.tr,
-                                        ),
-                                      ),
+                                    : null,
                               ),
-                            ),
-                            const SizedBox(height: 16),
+                            ],
                           ],
-                          if (!showOnlyPairCode) ...[
-                            CustomTextField(
-                              controller: controller.usernameController,
-                              labelText: 'username'.tr,
-                              autofillHints: const [AutofillHints.username],
-                              validator: (value) {
-                                if (value == null || value.isEmpty) {
-                                  return 'server_add_username_required'.tr;
-                                }
-                                return null;
-                              },
-                            ),
-                            const SizedBox(height: 16),
-                            CustomTextField(
-                              controller: controller.passwordController,
-                              labelText: 'password'.tr,
-                              obscureText: true,
-                              autofillHints: const [AutofillHints.password],
-                              validator: (value) {
-                                if (value == null || value.isEmpty) {
-                                  return 'server_add_password_required'.tr;
-                                }
-                                return null;
-                              },
-                            ),
-                            const SizedBox(height: 12),
-                            if (!controller.isCompanySite.value)
-                              Align(
-                                alignment: Alignment.centerRight,
-                                child: GestureDetector(
-                                  onTap: () => controller.goToRecover(),
-                                  child: Text(
-                                    'auth_forgot_password'.tr,
-                                    style: TextStyle(
-                                      fontSize: 12,
-                                      color: theme.colorScheme.primary,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            const SizedBox(height: 24),
-                            CustomButton(
-                              text: 'auth_login_button'.tr,
-                              onPressed: controller.isLoading.value
-                                  ? null
-                                  : controller.handleLogin,
-                              isDisabled: controller.isLoading.value,
-                              icon: controller.isLoading.value
-                                  ? const SizedBox(
-                                      width: 20,
-                                      height: 20,
-                                      child: CircularProgressIndicator(
-                                        strokeWidth: 2,
-                                        valueColor:
-                                            AlwaysStoppedAnimation<Color>(
-                                              Colors.white,
-                                            ),
-                                      ),
-                                    )
-                                  : null,
-                            ),
-                          ],
-                        ],
-                      );
-                    }),
+                        );
+                      }),
+                    ),
                   ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),

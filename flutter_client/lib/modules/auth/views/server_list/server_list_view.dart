@@ -14,6 +14,7 @@ import '../../../../core/theme/dark_theme.dart';
 import '../../../../utils/dimens_util.dart';
 import '../../../../utils/device_utils.dart';
 import '../../../../utils/dialog_util.dart';
+import '../auth_apple_widgets.dart';
 
 /// 服务器列表视图
 class ServerListView extends GetView<ServerListController> {
@@ -118,64 +119,60 @@ class _ServerListViewContent extends StatelessWidget {
       null, // 最后一个为null，表示添加服务器按钮.
     ];
 
-    final theme = Theme.of(context);
     // 使用 context.width 判断屏幕宽度，适配多端
 
     return Container(
       constraints: DimensUtil.authCenterMaxWidthConstraints(context),
-      decoration: BoxDecoration(
-        color: theme.scaffoldBackgroundColor.withValues(alpha: 0.6),
-        borderRadius: BorderRadius.circular(
-          DimensUtil.authCenterCardRadius(context),
-        ),
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          // 标题 登录nascab服务器（优先使用自定义欢迎语）
-          CustomAuthHeader(
-            title: 'server_listTitle'.tr,
-            icon: Icons.cloud_done,
-            actions: [CustomLanguageSelector(tooltip: 'language'.tr)],
-            // 忽略本地代理：紧贴标题下方（分割线之上），不随服务器列表滚动
-            bottom: _buildIgnoreLocalProxyRow(context, serverListController),
-          ),
-          // 服务器列表
-          Expanded(
-            child: Scrollbar(
-              // 优化Scrollbar配置
-              thumbVisibility: true, // 始终显示滚动条（PC端）
-              trackVisibility: true, // 显示滚动轨道
-              interactive: true, // 允许交互（PC端拖拽）
-              thickness: DimensUtil.scrollbarThickness, // 滚动条宽度
-              radius: DimensUtil.scrollbarRadius, // 圆角
-              child: ListView(
-                shrinkWrap: true,
-                primary: true, // 启用PrimaryScrollController
-                padding: EdgeInsets.zero, // 移除内边距
-                children: [
-                  // 已保存的服务器区域
-                  _buildServerSection(
-                    context,
-                    serverListController,
-                    title: 'server_saved'.tr,
-                    serverItems: savedServerItems,
-                  ),
-
-                  // 自动发现的服务器区域
-                  if (discoveredServers.isNotEmpty)
+      child: AuthGlassCard(
+        radius: DimensUtil.authCenterCardRadius(context),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            // 标题 登录nascab服务器（优先使用自定义欢迎语）
+            CustomAuthHeader(
+              title: 'server_listTitle'.tr,
+              // icon: Icons.cloud_done,
+              actions: [CustomLanguageSelector(tooltip: 'language'.tr)],
+              // 忽略本地代理：紧贴标题下方（分割线之上），不随服务器列表滚动
+              bottom: _buildIgnoreLocalProxyRow(context, serverListController),
+            ),
+            // 服务器列表
+            Expanded(
+              child: Scrollbar(
+                // 优化Scrollbar配置
+                thumbVisibility: true, // 始终显示滚动条（PC端）
+                trackVisibility: true, // 显示滚动轨道
+                interactive: true, // 允许交互（PC端拖拽）
+                thickness: DimensUtil.scrollbarThickness, // 滚动条宽度
+                radius: DimensUtil.scrollbarRadius, // 圆角
+                child: ListView(
+                  shrinkWrap: true,
+                  primary: true, // 启用PrimaryScrollController
+                  padding: EdgeInsets.zero, // 移除内边距
+                  children: [
+                    // 已保存的服务器区域
                     _buildServerSection(
                       context,
                       serverListController,
-                      title: 'server_scanned'.tr,
-                      serverItems: discoveredServers,
+                      title: 'server_saved'.tr,
+                      serverItems: savedServerItems,
                     ),
-                ],
+
+                    // 自动发现的服务器区域
+                    if (discoveredServers.isNotEmpty)
+                      _buildServerSection(
+                        context,
+                        serverListController,
+                        title: 'server_scanned'.tr,
+                        serverItems: discoveredServers,
+                      ),
+                  ],
+                ),
               ),
             ),
-          ),
-          SizedBox(height: Dimens.s12),
-        ],
+            SizedBox(height: Dimens.s12),
+          ],
+        ),
       ),
     );
   }
@@ -187,10 +184,12 @@ class _ServerListViewContent extends StatelessWidget {
   ) {
     // CheckboxListTile 的复选框与文字间距由 ListTile 内部固定（约16px+控件边距），
     // 无法精确收窄；这里自定义 Row，复选框与文字间距固定 5px
+    final theme = Theme.of(context);
     return InkWell(
       onTap: () => serverListController.setIgnoreLocalProxy(
         !serverListController.ignoreLocalProxy.value,
       ),
+      borderRadius: BorderRadius.circular(8),
       child: Padding(
         // 左右 20 与标题左缘对齐
         padding: const EdgeInsets.fromLTRB(20, 2, 20, 6),
@@ -205,11 +204,17 @@ class _ServerListViewContent extends StatelessWidget {
                     serverListController.setIgnoreLocalProxy(value ?? false),
                 visualDensity: VisualDensity.compact,
                 materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(5),
+                ),
               ),
             ),
             const SizedBox(width: 5),
             Flexible(
-              child: Text('server_ignore_local_proxy'.tr),
+              child: Text(
+                'server_ignore_local_proxy'.tr,
+                style: const TextStyle(fontSize: 13),
+              ),
             ),
             SizedBox(width: Dimens.s4),
             // 圆形帮助图标：点击弹出说明（内层 InkWell 拦截点击，不触发勾选）
@@ -222,6 +227,7 @@ class _ServerListViewContent extends StatelessWidget {
               child: Icon(
                 Icons.help_outline,
                 size: Dimens.i16,
+                color: theme.colorScheme.onSurface.withValues(alpha: 0.5),
               ),
             ),
           ],
@@ -252,9 +258,9 @@ class _ServerListViewContent extends StatelessWidget {
           child: Text(
             title,
             style: TextStyle(
-              fontSize: Dimens.t14,
+              fontSize: 13,
               fontWeight: FontWeight.w600,
-              color: theme.colorScheme.onSurface.withValues(alpha: 0.7),
+              color: theme.colorScheme.onSurface.withValues(alpha: 0.6),
             ),
           ),
         ),

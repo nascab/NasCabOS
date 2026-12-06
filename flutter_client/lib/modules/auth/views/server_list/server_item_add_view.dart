@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
-import '../../../../core/theme/custom_colors.dart';
-import '../../../../utils/dimens_util.dart';
+import '../auth_apple_widgets.dart';
 
 /// 添加服务器列表项组件
 class AddServerItemView extends StatelessWidget {
@@ -16,49 +15,59 @@ class AddServerItemView extends StatelessWidget {
     this.title = '',
   });
 
+  static const double _radius = 14;
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final customColors = Theme.of(context).extension<CustomColors>();
     final titleText = title.isNotEmpty ? title : 'server_add'.tr;
 
     return Container(
-      margin: const EdgeInsets.fromLTRB(16, 2, 16, 0),
+      margin: const EdgeInsets.fromLTRB(16, 2, 16, 6),
       child: Card(
+        elevation: 0,
+        margin: EdgeInsets.zero,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(DimensUtil.nestedCardRadius),
+          borderRadius: BorderRadius.circular(_radius),
+          side: BorderSide(
+            width: 0.5,
+            color: AuthAppleStyle.hairline(context),
+          ),
         ),
-        color: customColors?.nestedCardColor, // 使用主题主色
+        color: AuthAppleStyle.insetFill(context),
         child: InkWell(
           onTap: onTap,
-          borderRadius: BorderRadius.circular(DimensUtil.nestedCardRadius),
+          borderRadius: BorderRadius.circular(_radius),
           child: Padding(
-            padding: const EdgeInsets.all(16),
+            padding: const EdgeInsets.all(14),
             child: Row(
               children: [
-                // 加号图标
+                // 图标：淡色圆角方块 + 主色图标
                 Container(
-                  width: 50,
-                  height: 50,
+                  width: 40,
+                  height: 40,
                   decoration: BoxDecoration(
-                    color: theme.colorScheme.primary.withValues(
-                      alpha: 0.6,
-                    ), // 使用主题主色
-                    borderRadius: BorderRadius.circular(8),
+                    color: theme.colorScheme.primary.withValues(alpha: 0.16),
+                    borderRadius: BorderRadius.circular(10),
                   ),
-                  child: Icon(icon, size: 32, color: Colors.white),
+                  child: Icon(icon, size: 22, color: theme.colorScheme.primary),
                 ),
-                const SizedBox(width: 16),
+                const SizedBox(width: 12),
                 // 添加服务器文字
                 Expanded(
                   child: Text(
                     titleText,
                     style: TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.bold,
+                      fontSize: 15,
+                      fontWeight: FontWeight.w600,
                       color: theme.colorScheme.onSurface,
                     ),
                   ),
+                ),
+                Icon(
+                  Icons.chevron_right_rounded,
+                  size: 18,
+                  color: theme.colorScheme.onSurface.withValues(alpha: 0.4),
                 ),
               ],
             ),

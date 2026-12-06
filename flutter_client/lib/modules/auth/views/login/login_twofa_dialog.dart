@@ -3,6 +3,7 @@ import 'package:get/get.dart';
 import '../../../../core/theme/dark_theme.dart';
 import '../../../../utils/dimens_util.dart';
 import '../../../../utils/dialog_util.dart';
+import '../auth_apple_widgets.dart';
 
 class TwofaCodeDialog extends StatefulWidget {
   final void Function(String code) onVerify;
@@ -30,8 +31,17 @@ class _TwofaCodeDialogState extends State<TwofaCodeDialog> {
       child: Builder(
         builder: (context) {
           final theme = Theme.of(context);
+          final hairline = AuthAppleStyle.hairline(context);
+          OutlineInputBorder border(Color color, double width) =>
+              OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: BorderSide(color: color, width: width),
+              );
           return DialogUtil.createAlertDialog(
-            title: Text('auth_2fa_title'.tr),
+            title: Text(
+              'auth_2fa_title'.tr,
+              style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
+            ),
             content: ConstrainedBox(
               constraints: DimensUtil.dialogMaxWidthConstraints,
               child: Column(
@@ -40,17 +50,27 @@ class _TwofaCodeDialogState extends State<TwofaCodeDialog> {
                 children: [
                   Text(
                     'auth_2fa_code_label'.tr,
-                    style: theme.textTheme.bodyMedium,
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      fontSize: 13,
+                      color: theme.colorScheme.onSurface.withValues(
+                        alpha: 0.6,
+                      ),
+                    ),
                   ),
                   const SizedBox(height: 8),
                   TextField(
                     controller: _codeController,
                     decoration: InputDecoration(
                       hintText: 'auth_2fa_code_hint'.tr,
-                      border: const OutlineInputBorder(),
+                      filled: true,
+                      fillColor: AuthAppleStyle.insetFill(context),
+                      border: border(hairline, 0.5),
+                      enabledBorder: border(hairline, 0.5),
+                      focusedBorder: border(theme.colorScheme.primary, 1.5),
+                      errorBorder: border(theme.colorScheme.error, 1),
                       contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 10,
+                        horizontal: 14,
+                        vertical: 12,
                       ),
                       errorText: _errorText,
                     ),
@@ -75,6 +95,10 @@ class _TwofaCodeDialogState extends State<TwofaCodeDialog> {
                             actions: [
                               TextButton(
                                 onPressed: () => Get.back(),
+                                style: AuthAppleStyle.capsuleButton(
+                                  context,
+                                  filled: false,
+                                ),
                                 child: Text('ok'.tr),
                               ),
                             ],
@@ -86,7 +110,7 @@ class _TwofaCodeDialogState extends State<TwofaCodeDialog> {
                       'auth_2fa_cannot_verify'.tr,
                       style: TextStyle(
                         color: theme.colorScheme.primary,
-                        fontSize: 12,
+                        fontSize: 13,
                       ),
                     ),
                   ),
@@ -99,10 +123,12 @@ class _TwofaCodeDialogState extends State<TwofaCodeDialog> {
                   widget.onCancel?.call();
                   Get.back();
                 },
+                style: AuthAppleStyle.capsuleButton(context, filled: false),
                 child: Text('cancel'.tr),
               ),
               TextButton(
                 onPressed: _tryVerify,
+                style: AuthAppleStyle.capsuleButton(context),
                 child: Text('auth_2fa_verify_button'.tr),
               ),
             ],
