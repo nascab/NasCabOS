@@ -124,182 +124,210 @@ class _UserInfoDialogState extends State<UserInfoDialog> {
         backgroundColor: Colors.transparent,
         surfaceTintColor: Colors.transparent,
         insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
-        child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 340),
-            child: _buildPanel(
-              context,
-              isDark: isDark,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  // 居中的头像 + 名称（Apple ID 弹层式布局）
-                  Column(
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.all(3),
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: theme.colorScheme.primary.withValues(
-                            alpha: 0.14,
-                          ),
-                        ),
-                        child: CircleAvatar(
-                          radius: 30,
-                          backgroundColor: theme.colorScheme.primaryContainer,
-                          child: Text(
-                            (currentUser?.username ?? 'U')
-                                .substring(0, 1)
-                                .toUpperCase(),
-                            style: theme.textTheme.headlineSmall?.copyWith(
-                              color: theme.colorScheme.onPrimaryContainer,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 12),
-                      Text(
-                        username,
-                        style: theme.textTheme.titleMedium?.copyWith(
-                          fontSize: 17,
-                          fontWeight: FontWeight.w600,
-                        ),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      if (phone.isNotEmpty)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 4),
-                          child: Text(
-                            phone,
-                            style: theme.textTheme.bodySmall?.copyWith(
-                              fontSize: 13,
-                              color: theme.colorScheme.onSurfaceVariant,
-                            ),
-                          ),
-                        ),
-                    ],
-                  ),
-
-                  const SizedBox(height: 20),
-
-                  // 分组信息列表
-                  _buildInfoGroup(
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            // 点击面板外的背景区域关闭弹层
+            GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () => Navigator.of(context).maybePop(),
+            ),
+            Center(
+              // 面板自身吸收点击，避免点击面板内部空白处触发关闭
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () {},
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 340),
+                  child: _buildPanel(
                     context,
                     isDark: isDark,
-                    rows: [
-                      _buildInfoRow(context, serverNameLabel, serverDisplayName),
-                      _buildInfoRow(
-                        context,
-                        platformLabel,
-                        currentServer?.getPlatformFriendlyName() ?? 'Unknown',
-                        icon: ServerPlatformIcon(
-                          platform: currentServer?.serverPlatform,
-                          size: 18,
-                        ),
-                      ),
-                      Obx(
-                        () {
-                          // 传输类型在连接后 ~800ms 异步确认（还可能热升级 relay→direct），
-                          // 监听 revision 避免对话框内定格打开时的值
-                          final _ = api.connectChannelRevision.value;
-                          return _buildInfoRow(
-                            context,
-                            channelLabel,
-                            api.connectChannelDisplayValue,
-                            trailing: (!kIsWeb || kDebugMode)
-                                ? TextButton(
-                                    onPressed: () async {
-                                      try {
-                                        await _showDevConnectModePicker(
-                                          context,
-                                          hasPairCode: hasPairCode,
-                                          currentServer: currentServer,
-                                        );
-                                      } catch (e) {
-                                        ToastUtil.show(
-                                          ApiController.formatP2pConnectError(e),
-                                        );
-                                      }
-                                    },
-                                    style: TextButton.styleFrom(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 10,
-                                        vertical: 4,
-                                      ),
-                                      minimumSize: Size.zero,
-                                      tapTargetSize:
-                                          MaterialTapTargetSize.shrinkWrap,
-                                      foregroundColor:
-                                          theme.colorScheme.primary,
-                                      backgroundColor: theme.colorScheme.primary
-                                          .withValues(alpha: 0.12),
-                                      textStyle: const TextStyle(
-                                        fontSize: 12,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        // 居中的头像 + 名称（Apple ID 弹层式布局）
+                        Column(
+                          children: [
+                            Container(
+                              padding: const EdgeInsets.all(3),
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                color: theme.colorScheme.primary.withValues(
+                                  alpha: 0.14,
+                                ),
+                              ),
+                              child: CircleAvatar(
+                                radius: 30,
+                                backgroundColor:
+                                    theme.colorScheme.primaryContainer,
+                                child: Text(
+                                  (currentUser?.username ?? 'U')
+                                      .substring(0, 1)
+                                      .toUpperCase(),
+                                  style: theme.textTheme.headlineSmall
+                                      ?.copyWith(
+                                        color: theme
+                                            .colorScheme
+                                            .onPrimaryContainer,
                                         fontWeight: FontWeight.w600,
                                       ),
-                                      shape: const StadiumBorder(),
-                                    ),
-                                    child: Text('dev_switch'.tr),
-                                  )
-                                : null,
-                            wrapTooltip: true,
-                          );
-                        },
-                      ),
-                      if (!kIsWeb)
-                        _buildInfoRow(
+                                ),
+                              ),
+                            ),
+                            const SizedBox(height: 12),
+                            Text(
+                              username,
+                              style: theme.textTheme.titleMedium?.copyWith(
+                                fontSize: 17,
+                                fontWeight: FontWeight.w600,
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            if (phone.isNotEmpty)
+                              Padding(
+                                padding: const EdgeInsets.only(top: 4),
+                                child: Text(
+                                  phone,
+                                  style: theme.textTheme.bodySmall?.copyWith(
+                                    fontSize: 13,
+                                    color: theme.colorScheme.onSurfaceVariant,
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+
+                        const SizedBox(height: 20),
+
+                        // 分组信息列表
+                        _buildInfoGroup(
                           context,
-                          'IP',
-                          serverIpv4Value.isEmpty ? 'Unknown' : serverIpv4Value,
+                          isDark: isDark,
+                          rows: [
+                            _buildInfoRow(
+                              context,
+                              serverNameLabel,
+                              serverDisplayName,
+                            ),
+                            _buildInfoRow(
+                              context,
+                              platformLabel,
+                              currentServer?.getPlatformFriendlyName() ??
+                                  'Unknown',
+                              icon: ServerPlatformIcon(
+                                platform: currentServer?.serverPlatform,
+                                size: 18,
+                              ),
+                            ),
+                            Obx(() {
+                              // 传输类型在连接后 ~800ms 异步确认（还可能热升级 relay→direct），
+                              // 监听 revision 避免对话框内定格打开时的值
+                              final _ = api.connectChannelRevision.value;
+                              return _buildInfoRow(
+                                context,
+                                channelLabel,
+                                api.connectChannelDisplayValue,
+                                trailing: (!kIsWeb || kDebugMode)
+                                    ? TextButton(
+                                        onPressed: () async {
+                                          try {
+                                            await _showDevConnectModePicker(
+                                              context,
+                                              hasPairCode: hasPairCode,
+                                              currentServer: currentServer,
+                                            );
+                                          } catch (e) {
+                                            ToastUtil.show(
+                                              ApiController.formatP2pConnectError(
+                                                e,
+                                              ),
+                                            );
+                                          }
+                                        },
+                                        style: TextButton.styleFrom(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 10,
+                                            vertical: 4,
+                                          ),
+                                          minimumSize: Size.zero,
+                                          tapTargetSize:
+                                              MaterialTapTargetSize.shrinkWrap,
+                                          foregroundColor:
+                                              theme.colorScheme.primary,
+                                          backgroundColor: theme
+                                              .colorScheme
+                                              .primary
+                                              .withValues(alpha: 0.12),
+                                          textStyle: const TextStyle(
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                          shape: const StadiumBorder(),
+                                        ),
+                                        child: Text('dev_switch'.tr),
+                                      )
+                                    : null,
+                                wrapTooltip: true,
+                              );
+                            }),
+                            if (!kIsWeb)
+                              _buildInfoRow(
+                                context,
+                                'IP',
+                                serverIpv4Value.isEmpty
+                                    ? 'Unknown'
+                                    : serverIpv4Value,
+                              ),
+                            _buildInfoRow(
+                              context,
+                              serverIdLabel,
+                              currentServerId,
+                              copyable: true,
+                            ),
+                          ],
                         ),
-                      _buildInfoRow(
-                        context,
-                        serverIdLabel,
-                        currentServerId,
-                        copyable: true,
-                      ),
-                    ],
-                  ),
 
-                  const SizedBox(height: 20),
+                        const SizedBox(height: 20),
 
-                  // 退出登录：Apple 破坏性操作样式（红字 + 淡红底）
-                  SizedBox(
-                    height: 44,
-                    child: TextButton.icon(
-                      onPressed: () {
-                        _handleLogout();
-                      },
-                      icon: const Icon(Icons.logout_rounded, size: 18),
-                      label: Text(
-                        'home_status_logout'.tr,
-                        style: const TextStyle(
-                          fontSize: 15,
-                          fontWeight: FontWeight.w600,
+                        // 退出登录：Apple 破坏性操作样式（红字 + 淡红底）
+                        SizedBox(
+                          height: 44,
+                          child: TextButton.icon(
+                            onPressed: () {
+                              _handleLogout();
+                            },
+                            icon: const Icon(Icons.logout_rounded, size: 18),
+                            label: Text(
+                              'home_status_logout'.tr,
+                              style: const TextStyle(
+                                fontSize: 15,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            style: TextButton.styleFrom(
+                              foregroundColor: isDark
+                                  ? const Color(0xFFFF453A)
+                                  : const Color(0xFFFF3B30),
+                              backgroundColor:
+                                  (isDark
+                                          ? const Color(0xFFFF453A)
+                                          : const Color(0xFFFF3B30))
+                                      .withValues(alpha: 0.12),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                            ),
+                          ),
                         ),
-                      ),
-                      style: TextButton.styleFrom(
-                        foregroundColor: isDark
-                            ? const Color(0xFFFF453A)
-                            : const Color(0xFFFF3B30),
-                        backgroundColor:
-                            (isDark
-                                    ? const Color(0xFFFF453A)
-                                    : const Color(0xFFFF3B30))
-                                .withValues(alpha: 0.12),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                      ),
+                      ],
                     ),
                   ),
-                ],
+                ),
               ),
             ),
-          ),
+          ],
         ),
       ),
     );
