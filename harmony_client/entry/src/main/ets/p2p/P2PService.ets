@@ -116,6 +116,8 @@ export class P2PService implements P2pRequestSender {
   private allowReconnect: boolean = false;
   private reconnectAttempts: number = 0;
   private reconnectTimerId: number = -1;
+  /** 链路失效收尾防重入：多个断开信号（pc failed + 通道关闭 + WS onClose）去重 */
+  private lostHandling: boolean = false;
   private connectSerialPromise: Promise<void> | undefined = undefined;
   /** 建连代际：disconnect() 递增，在途建连 body 检查点失效后中止且不复活状态 */
   private connectEpoch: number = 0;
@@ -448,9 +450,13 @@ export class P2PService implements P2pRequestSender {
     const directOnly = requestedPref === P2pIcePreference.DIRECT_ONLY;
     // 纯直连探测需在本端滤除 TURN，否则仍会生成 relay 候选并抢跑（对齐 Flutter）
     const rtcIceServers = directOnly ? this.filterDirectOnlyIceServers(iceServers) : iceServers;
+    let rtcRef: WebRTCClient | undefined = undefined;
     const rtc = new WebRTCClient(sessionId, rtcIceServers, (msg: SignalingOfferMsg) => {
       ws.sendOffer(msg);
-    }, relayOnly, directOnly);
+    }, relayOnly, directOnly, (reason: string): void => {
+      this.handleConnectionLost(epoch, rtcRef, reason);
+    });
+    rtcRef = rtc;
     this.rtcClient = rtc;
 
     // ICE 候选上行：对齐 Flutter 端 webrtc:candidate 信令
@@ -459,18 +465,7 @@ export class P2PService implements P2pRequestSender {
     });
 
     const forwardHandler = new SignalingForwardHandler(rtc, () => {
-      // 纵深防御：迟到的 onClose 若已不属于当前代际/当前客户端，直接忽略
-      //（手动 disconnect 已由 WebSocketSignaling.handleDisconnect 的 connected 标志抑制）
-      if (epoch !== this.connectEpoch || this.rtcClient !== rtc) {
-        return;
-      }
-      this.isConnected = false;
-      this.connectionState = P2PConnectionState.DISCONNECTED;
-      if (this.rtcClient) {
-        this.rtcClient.close();
-        this.rtcClient = undefined;
-      }
-      this.scheduleReconnect();
+      this.handleConnectionLost(epoch, rtc, 'p2p_ws_closed');
     });
     ws.delegate = forwardHandler;
 
@@ -600,14 +595,77 @@ export class P2PService implements P2pRequestSender {
       if (epoch !== this.connectEpoch || this.rtcClient !== rtc) {
         return;
       }
+      this.applyTransportStats(stats);
+    }).catch((_e: Object): void => {
+      // 统计失败时保留按 ICE 偏好预置的类型
+    });
+  }
+
+  private applyTransportStats(stats: TransportStatsResult): void {
+    if (stats.type === 'relay') {
+      this.updateTransportKind(P2pTransportKind.RELAY);
+    } else if (stats.type === 'host' || stats.type === 'srflx' || stats.type === 'prflx') {
+      this.updateTransportKind(P2pTransportKind.DIRECT);
+    }
+  }
+
+  /** 立即读取 ICE 统计刷新传输类型（升级探测需实时值，不能等定时确认） */
+  async refreshTransportKind(): Promise<P2pTransportKind> {
+    const rtc = this.rtcClient;
+    if (!rtc) {
+      return P2pTransportKind.UNKNOWN;
+    }
+    try {
+      const stats = await rtc.getTransportStats();
       if (stats.type === 'relay') {
         this.updateTransportKind(P2pTransportKind.RELAY);
       } else if (stats.type === 'host' || stats.type === 'srflx' || stats.type === 'prflx') {
         this.updateTransportKind(P2pTransportKind.DIRECT);
+      } else {
+        // 统计尚不可用（如 nominated 候选对未就绪）：
+        // 不能沿用按 ICE 偏好预置的类型，否则 directOnly 探测会被误判为已直连
+        return P2pTransportKind.UNKNOWN;
       }
-    }).catch((_e: Object): void => {
-      // 统计失败时保留按 ICE 偏好预置的类型
-    });
+    } catch (_e) {
+      return P2pTransportKind.UNKNOWN;
+    }
+    return this.transportKind;
+  }
+
+  /** 已建立连接实际使用的 ICE 偏好（后台中继→直连升级需确认为 auto） */
+  get currentIcePreference(): P2pIcePreference {
+    return this.activeIcePreference;
+  }
+
+  /** 是否有在途请求/分块/流（后台通道切换需避让，避免打断正在进行的 API 调用） */
+  get hasPendingRequests(): boolean {
+    return this.rtcClient?.hasPendingRequests ?? false;
+  }
+
+  /**
+   * P2P 链路意外断开（pc failed/closed、数据通道关闭、信令 WS 关闭）的统一收尾
+   * （对齐 Flutter _handleP2pConnectionLost）：代际 + 客户端身份校验 + 防重入，
+   * 避免多个断开信号重复清理/重复调度重连。
+   */
+  private handleConnectionLost(epoch: number, rtc: WebRTCClient | undefined, reason: string): void {
+    if (epoch !== this.connectEpoch || this.lostHandling || this.rtcClient !== rtc) {
+      return;
+    }
+    this.lostHandling = true;
+    try {
+      const wasConnected = this.isConnected;
+      this.lastError = reason;
+      this.isConnected = false;
+      this.connectionState = P2PConnectionState.DISCONNECTED;
+      // 关闭 rtc/信令：建连途中失效时让在途 start() 立即失败，不再等 60s 就绪超时
+      void this.cleanupConnection(false);
+      // 建连途中失效交由在途建连的失败路径收尾，避免重复调度重连
+      if (wasConnected) {
+        this.scheduleReconnect();
+      }
+    } finally {
+      this.lostHandling = false;
+    }
   }
 
   private async cleanupConnection(disableReconnect: boolean): Promise<void> {
@@ -635,8 +693,16 @@ export class P2PService implements P2pRequestSender {
     if (this.reconnectTimerId >= 0) {
       return;
     }
-    const exp = Math.min(this.reconnectAttempts, 5);
-    const baseSeconds = Math.min(2 * (1 << exp), 30);
+    const err = (this.lastError ?? '').toLowerCase();
+    if (err.includes('pair_session_http_410')) {
+      // 会话已被服务端终结（HTTP 410 Gone，如会话失效/被顶替）：
+      // 自动重连大概率再次失败或形成两端互踢，停止后台重试，等待用户手动重连
+      console.error('[P2P] pair_session_http_410，停止自动重连');
+      this.allowReconnect = false;
+      this.connectionState = P2PConnectionState.FAILED;
+      return;
+    }
+    const delayMs = this.nextReconnectDelayMs(err);
     this.reconnectAttempts += 1;
     this.connectionState = P2PConnectionState.RECONNECTING;
     this.reconnectTimerId = setTimeout(() => {
@@ -646,7 +712,25 @@ export class P2PService implements P2pRequestSender {
       }).catch(() => {
         this.scheduleReconnect();
       });
-    }, baseSeconds * 1000);
+    }, delayMs);
+  }
+
+  /**
+   * 重连退避时长（对齐 Flutter _nextP2pReconnectDelaySeconds）：
+   * 信令侧失败（服务器离线/鉴权失败）15s 起指数退避至 120s，其余错误 2s 起至 30s；
+   * 叠加 0.8~1.2 随机抖动，避免同一时刻失败的大量设备同步重试压垮信令服务器。
+   */
+  private nextReconnectDelayMs(err: string): number {
+    const attempt = this.reconnectAttempts;
+    const signalingFailure = err.includes('pair_session_http_404') || err.includes('pair_session_http_403');
+    let baseSeconds: number;
+    if (signalingFailure) {
+      baseSeconds = Math.min(15 * (1 << Math.min(attempt, 3)), 120);
+    } else {
+      baseSeconds = Math.min(2 * (1 << Math.min(attempt, 5)), 30);
+    }
+    const jitter = 0.8 + Math.random() * 0.4;
+    return Math.max(Math.round(baseSeconds * jitter), signalingFailure ? 15 : 1) * 1000;
   }
 
   private clearReconnectTimer(): void {

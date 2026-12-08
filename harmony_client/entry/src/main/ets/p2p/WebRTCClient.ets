@@ -83,6 +83,8 @@ class ChannelState {
 }
 
 export type SignalingSendCallback = (msg: SignalingOfferMsg) => void;
+/** 链路失效回调（pc failed/closed、数据通道关闭），由 P2PService 统一收口 */
+export type ConnectionLostCallback = (reason: string) => void;
 
 export class WebRTCClient {
   sessionId: string;
@@ -101,18 +103,30 @@ export class WebRTCClient {
   private remoteDescriptionApplied: boolean = false;
   private pendingRemoteIce: IceCandidateJson[] = [];
   private heartbeatTimerId: number = -1;
+  private onConnectionLost: ConnectionLostCallback | undefined = undefined;
+  /** 已主动关闭：关闭期间的 native 回调一律忽略 */
+  private closed: boolean = false;
 
   constructor(sessionId: string, iceServers: Object[], sendOffer: SignalingSendCallback,
-    relayOnly: boolean = false, directOnly: boolean = false) {
+    relayOnly: boolean = false, directOnly: boolean = false, onConnectionLost?: ConnectionLostCallback) {
     this.sessionId = sessionId;
     this.iceServers = iceServers;
     this.relayOnly = relayOnly;
     this.directOnly = directOnly;
     this.sendOffer = sendOffer;
+    this.onConnectionLost = onConnectionLost;
     WebRTCNativeBridge.init(
       (channelHandle, data) => this.onBinaryMessage(channelHandle, data),
       (channelName) => this.onChannelReady(channelName)
     );
+    // 每次建连覆盖注册：回调始终指向当前客户端实例；
+    // handle 校验保证旧连接的迟到回调不会误杀新连接
+    WebRTCNativeBridge.setOnConnectionLost((pcHandle: number, reason: string): void => {
+      if (this.closed || pcHandle !== this.pcHandle) {
+        return;
+      }
+      this.onConnectionLost?.(reason);
+    });
   }
 
   async start(requestedChannels: P2pRtcChannel[]): Promise<void> {
@@ -863,6 +877,7 @@ export class WebRTCClient {
   }
 
   close(): void {
+    this.closed = true;
     this.stopHeartbeat();
     // 先解除 start() 的通道就绪等待：若建连途中被关闭，不再等 60s 超时
     if (this.readyReject) {

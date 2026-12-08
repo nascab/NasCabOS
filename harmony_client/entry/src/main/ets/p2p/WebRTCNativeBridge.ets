@@ -4,12 +4,15 @@ import { SdpJson } from '../common/JsonTypes';
 export type BinaryMessageHandler = (channelHandle: number, data: ArrayBuffer) => void;
 export type ChannelReadyHandler = (channelName: string) => void;
 export type IceCandidateHandler = (candidate: string, sdpMid: string, sdpMLineIndex: number) => void;
+/** 链路失效回调：pcHandle 用于调用方校验是否仍属当前连接 */
+export type ConnectionLostHandler = (pcHandle: number, reason: string) => void;
 
 /** 中继候选延迟发送时长（对齐 Flutter _relayCandidateDelay = 1500ms） */
 const RELAY_CANDIDATE_DELAY_MS = 1500;
 
 interface BridgeChannel {
   label: string;
+  pcHandle: number;
   dc: webrtc.RTCDataChannel;
 }
 
@@ -26,6 +29,7 @@ export class WebRTCNativeBridge {
   private static binaryHandler: BinaryMessageHandler | undefined = undefined;
   private static readyHandler: ChannelReadyHandler | undefined = undefined;
   private static iceHandler: IceCandidateHandler | undefined = undefined;
+  private static lostHandler: ConnectionLostHandler | undefined = undefined;
 
   static init(onBinary: BinaryMessageHandler, onReady: ChannelReadyHandler): void {
     // 每次初始化都覆盖注册：重连时会创建新的 WebRTCClient，
@@ -39,6 +43,20 @@ export class WebRTCNativeBridge {
 
   static setOnIceCandidate(handler: IceCandidateHandler): void {
     WebRTCNativeBridge.iceHandler = handler;
+  }
+
+  /** 注册链路失效回调（pc failed/closed、数据通道关闭），每次建连覆盖注册 */
+  static setOnConnectionLost(handler: ConnectionLostHandler): void {
+    WebRTCNativeBridge.lostHandler = handler;
+  }
+
+  /** 上报链路失效：仅当 pc 仍属当前代际（未被 closePeerConnection 摘除）时才通知 */
+  private static notifyLost(pcHandle: number, pc: webrtc.RTCPeerConnection, reason: string): void {
+    if (WebRTCNativeBridge.pcs.get(pcHandle) !== pc) {
+      return;
+    }
+    console.error(`[P2P] connection lost: ${reason}`);
+    WebRTCNativeBridge.lostHandler?.(pcHandle, reason);
   }
 
   static createPeerConnection(iceServers: Object[], relayOnly: boolean = false,
@@ -92,6 +110,22 @@ export class WebRTCNativeBridge {
         emit();
       }
     };
+    // 链路失效检测（对齐 Flutter pc Failed/Closed → _handleP2pConnectionLost）：
+    // 信令 WS 仍存活但数据通道已死（NAT 重绑、ICE 断开、对端重启）时，
+    // 仅靠 WS onClose 无法发现，必须监听 pc / ICE 状态。
+    // 不把 disconnected 视为失效：它可能只是短暂抖动，由心跳与请求失败兜底。
+    pc.onconnectionstatechange = () => {
+      const state = pc.connectionState;
+      if (state === 'failed' || state === 'closed') {
+        WebRTCNativeBridge.notifyLost(handle, pc, `p2p_pc_${state}`);
+      }
+    };
+    pc.oniceconnectionstatechange = () => {
+      const state = pc.iceConnectionState;
+      if (state === 'failed' || state === 'closed') {
+        WebRTCNativeBridge.notifyLost(handle, pc, `p2p_ice_${state}`);
+      }
+    };
     return handle;
   }
 
@@ -111,11 +145,15 @@ export class WebRTCNativeBridge {
     }
     const dc: webrtc.RTCDataChannel = pc.createDataChannel(label, { negotiated: false });
     const handle = WebRTCNativeBridge.nextHandle++;
-    WebRTCNativeBridge.channels.set(handle, { label: label, dc: dc });
+    WebRTCNativeBridge.channels.set(handle, { label: label, pcHandle: pcHandle, dc: dc });
     dc.binaryType = 'arraybuffer';
     dc.onopen = () => {
       console.error(`[P2P] channel open: ${label}`);
       WebRTCNativeBridge.readyHandler?.(label);
+    };
+    // 数据通道被动关闭同样视为链路失效（对端关闭通道 / 传输中断）
+    dc.onclose = () => {
+      WebRTCNativeBridge.notifyLost(pcHandle, pc, `p2p_channel_closed_${label}`);
     };
     dc.onmessage = (ev: webrtc.MessageEvent<Object>) => {
       const data = ev.data as Object;
@@ -200,17 +238,14 @@ export class WebRTCNativeBridge {
   static closePeerConnection(pcHandle: number): void {
     const pc = WebRTCNativeBridge.pcs.get(pcHandle);
     if (pc) {
+      // 先摘除注册再 close：主动关闭触发的 pc closed / 通道 onclose 回调
+      // 会因 notifyLost 的代际校验被忽略，不会误报链路失效
+      WebRTCNativeBridge.pcs.delete(pcHandle);
+      WebRTCNativeBridge.channels.clear();
       try {
         pc.close();
       } catch (_e) {
       }
-      WebRTCNativeBridge.pcs.delete(pcHandle);
-      WebRTCNativeBridge.channels.forEach((ch: BridgeChannel, handle: number) => {
-        if (!WebRTCNativeBridge.channels.has(handle)) {
-          return;
-        }
-      });
-      WebRTCNativeBridge.channels.clear();
     }
   }
 }

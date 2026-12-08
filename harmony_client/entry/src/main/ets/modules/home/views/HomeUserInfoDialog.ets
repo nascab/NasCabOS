@@ -4,7 +4,7 @@ import { CurrentUserStore } from '../../../core/user/CurrentUserStore';
 import { ServerInfo } from '../../auth/models/ServerInfo';
 import { AuthService } from '../../auth/AuthService';
 import { ServerStorageService } from '../../../core/storage/ServerStorageService';
-import { AppIconMap } from '../AppIconMap';
+import { ServerPlatformIcon } from '../../../common/components/ServerPlatformIcon';
 import { P2PService } from '../../../p2p/P2PService';
 import { P2pTransportKind } from '../../../p2p/P2pProtocol';
 import { DevConnectMode } from '../../../core/network/DevConnectMode';
@@ -228,7 +228,7 @@ export struct HomeUserInfoDialog {
   }
 
   @Builder
-  private InfoRow(labelKey: string, value: string, icon?: Resource, showSwitch?: boolean) {
+  private InfoRow(labelKey: string, value: string, platformIcon?: string, showSwitch?: boolean) {
     Row() {
       // 绑定内解析语言key：切换语言后自动刷新（@Builder 按值传参不会随状态更新）
       Text(L10n.t(labelKey))
@@ -236,10 +236,8 @@ export struct HomeUserInfoDialog {
         .fontSize(14)
         .fontColor('#99FFFFFF')
       Row() {
-        if (icon) {
-          Image(icon)
-            .width(20)
-            .height(20)
+        if (platformIcon !== undefined) {
+          ServerPlatformIcon({ platform: platformIcon, iconSize: 20 })
             .margin({ right: 8 })
         }
         Text(value.length > 0 ? value : L10n.homeUnknown)
@@ -309,7 +307,7 @@ export struct HomeUserInfoDialog {
           this.InfoRow('server_name', this.serverDisplayName(this.resolveCurrentServer()))
           this.InfoRow('server_platform',
             this.resolveCurrentServer()?.platformFriendlyName ?? '',
-            AppIconMap.getServerPlatformIcon(this.resolveCurrentServer()?.serverPlatform ?? ''))
+            this.resolveCurrentServer()?.serverPlatform ?? '')
           this.InfoRow('server_connect_channel', this.channelDisplayValue(), undefined, true)
           this.InfoRow('IP', this.resolveServerIpv4(this.resolveCurrentServer()))
           this.InfoRow('server_id', APIClient.getInstance().state.serverId)

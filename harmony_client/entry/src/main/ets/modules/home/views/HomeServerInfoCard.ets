@@ -5,7 +5,7 @@ import { AppEventBus, EVENT_CONNECT_CHANNEL_CHANGED } from '../../../common/AppE
 import { CurrentUserStore } from '../../../core/user/CurrentUserStore';
 import { ServerInfo } from '../../auth/models/ServerInfo';
 import { HomeViewModel } from '../HomeViewModel';
-import { AppIconMap } from '../AppIconMap';
+import { ServerPlatformIcon } from '../../../common/components/ServerPlatformIcon';
 import { NavUtil } from '../../../common/NavUtil';
 import { AppRouter } from '../../../router/AppRouter';
 import { P2PService } from '../../../p2p/P2PService';
@@ -39,8 +39,8 @@ export struct HomeServerInfoCard {
     return this.vm.currentServer;
   }
 
-  private platformIcon(): Resource {
-    return AppIconMap.getServerPlatformIcon(this.currentServer()?.serverPlatform ?? '');
+  private platformIcon(): string {
+    return this.currentServer()?.serverPlatform ?? '';
   }
 
   private titleText(): string {
@@ -88,10 +88,7 @@ export struct HomeServerInfoCard {
     Column() {
       Column() {
         Row() {
-          Image(this.platformIcon())
-            .width(48)
-            .height(48)
-            .objectFit(ImageFit.Contain)
+          ServerPlatformIcon({ platform: this.platformIcon(), iconSize: 48 })
             .onClick(() => {
               this.onOpenUserInfo();
             })

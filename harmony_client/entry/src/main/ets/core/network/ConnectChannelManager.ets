@@ -21,6 +21,10 @@ const P2P_DISCONNECT_DELAY_MS = 2000;
 const REQUEST_FAILURE_PROBE_COOLDOWN_MS = 5000;
 const NET_CHANGE_PROBE_DELAY_MS = 800;
 const NET_CHANGE_PROBE_THROTTLE_MS = 5000;
+/** 中继→直连升级：探测节流 / 尝试节流 / 单次建连超时（对齐 Flutter 10s / 20s / 25s） */
+const DIRECT_UPGRADE_PROBE_THROTTLE_MS = 10000;
+const DIRECT_UPGRADE_ATTEMPT_THROTTLE_MS = 20000;
+const DIRECT_UPGRADE_TIMEOUT_MS = 25000;
 
 /**
  * 连接通道切换管理（对齐 Flutter ApiController 的 failover / 全局网络变化监控逻辑）：
@@ -54,6 +58,10 @@ export class ConnectChannelManager {
   private static installed: boolean = false;
   /** 用户主动发起的连接流程（点击服务器/配对登录）计数：期间后台重检须避让，避免拆掉在途连接 */
   private static userFlowDepth: number = 0;
+  /** 中继→直连升级：进行中标志与节流时间戳 */
+  private static directUpgradeInProgress: boolean = false;
+  private static lastDirectUpgradeProbeAtMs: number = 0;
+  private static lastDirectUpgradeAttemptAtMs: number = 0;
   /** 当前通道模式内存态：切换失败可回滚，UI 勾选与自动重连行为读写同一份状态 */
   private static currentMode: DevConnectMode | undefined = undefined;
 
@@ -173,19 +181,98 @@ export class ConnectChannelManager {
 
   private static async runDirectUpgradeProbe(): Promise<void> {
     const api = APIClient.getInstance();
+    const p2p = P2PService.getInstance();
     // 仅在中继模式下才尝试升级；已是直连（含非 P2P 直连）则无需处理
-    if (!api.isP2pMode || P2PService.getInstance().transportKind !== P2pTransportKind.RELAY) {
+    if (!api.isP2pMode || p2p.transportKind !== P2pTransportKind.RELAY) {
+      return;
+    }
+    // 用户显式选择「中继优先」时不升级（对齐 Flutter _shouldAutoUpgradeRelayToDirect）
+    if (p2p.currentIcePreference !== P2pIcePreference.AUTO) {
+      return;
+    }
+    const nowMs = Date.now();
+    if (nowMs - ConnectChannelManager.lastDirectUpgradeProbeAtMs < DIRECT_UPGRADE_PROBE_THROTTLE_MS) {
+      return;
+    }
+    ConnectChannelManager.lastDirectUpgradeProbeAtMs = nowMs;
+    if (ConnectChannelManager.directUpgradeInProgress) {
+      return;
+    }
+    if (nowMs - ConnectChannelManager.lastDirectUpgradeAttemptAtMs < DIRECT_UPGRADE_ATTEMPT_THROTTLE_MS) {
+      return;
+    }
+    // 有在途请求时跳过，避免中断正在进行的 API 调用；
+    // 跳过时尚未真正尝试，不写入尝试节流时间戳，否则会被周期性请求持续跳过
+    if (p2p.hasPendingRequests) {
       return;
     }
     const info = ConnectChannelManager.loadServerInfo();
     if (info === undefined) {
       return;
     }
+    const code = (info.pairCode ?? '').trim();
+    ConnectChannelManager.directUpgradeInProgress = true;
+    ConnectChannelManager.lastDirectUpgradeAttemptAtMs = nowMs;
     try {
-      await ConnectChannelManager.switchToDirect(info);
+      // 1) 先试 HTTP 直连候选（局域网/公网直连，效率最高）
+      try {
+        if (await ConnectChannelManager.switchToDirect(info)) {
+          return;
+        }
+      } catch (_e) {
+        // 继续尝试 P2P 直连
+      }
+      // 2) 再试 P2P 直连打洞（directOnly），不可用则回退 auto
+      //    （对齐 Flutter _attemptUpgradeRelayToDirect）
+      if (code.length > 0 && api.isP2pMode) {
+        await ConnectChannelManager.tryUpgradeP2pToDirect(code);
+      }
     } catch (_e) {
-      // 升级失败保持中继，不打扰用户
+      // 升级失败保持原通道，不打扰用户
+    } finally {
+      ConnectChannelManager.directUpgradeInProgress = false;
     }
+  }
+
+  /** P2P 中继 → P2P 直连升级：directOnly 重建并确认真实传输类型，不可用则回退 auto */
+  private static async tryUpgradeP2pToDirect(code: string): Promise<void> {
+    const p2p = P2PService.getInstance();
+    try {
+      await ConnectChannelManager.connectWithTimeout(code, P2pIcePreference.DIRECT_ONLY, DIRECT_UPGRADE_TIMEOUT_MS);
+      // 传输类型由 ICE 统计异步确认：短轮询等待真实值，而非盲等固定时长
+      for (let i = 0; i < 8; i++) {
+        const kind = await p2p.refreshTransportKind();
+        if (kind === P2pTransportKind.DIRECT) {
+          return;
+        }
+        if (kind === P2pTransportKind.RELAY) {
+          break;
+        }
+        await ConnectChannelManager.sleep(250);
+      }
+    } catch (_e) {
+      // directOnly 不可用：回退 auto
+    }
+    try {
+      await ConnectChannelManager.connectWithTimeout(code, P2pIcePreference.AUTO, DIRECT_UPGRADE_TIMEOUT_MS);
+    } catch (_e) {
+      // 回退失败：连接可能已断，由 P2P 自动重连兜底
+    }
+  }
+
+  /** 带超时的建连：超时放弃后底层建连仍会继续，挂 catch 防止其失败成为未处理拒绝 */
+  private static connectWithTimeout(code: string, pref: P2pIcePreference, timeoutMs: number): Promise<void> {
+    const work = P2PService.getInstance().connectByPairCode(code, pref);
+    work.catch(() => {
+    });
+    return Promise.race<void>([
+      work,
+      new Promise<void>((_resolve: () => void, reject: (e: Error) => void) => {
+        setTimeout(() => {
+          reject(new Error('p2p_upgrade_timeout'));
+        }, timeoutMs);
+      })
+    ]);
   }
 
   /** 当前模式立即生效（对齐 applyDevConnectModeNow） */

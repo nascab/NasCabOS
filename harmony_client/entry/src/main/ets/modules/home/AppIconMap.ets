@@ -59,16 +59,4 @@ export class AppIconMap {
         return $r('app.media.app_icon_folder');
     }
   }
-
-  /** 服务器平台图标：对应 Flutter assets/home/server_<platform>.png */
-  static getServerPlatformIcon(platform: string): Resource {
-    const p = platform.toLowerCase();
-    if (p.includes('win')) {
-      return $r('app.media.server_windows');
-    }
-    if (p.includes('mac') || p.includes('darwin')) {
-      return $r('app.media.server_mac');
-    }
-    return $r('app.media.server_linux');
-  }
 }
