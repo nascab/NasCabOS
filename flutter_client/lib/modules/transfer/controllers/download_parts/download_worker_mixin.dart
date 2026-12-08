@@ -1074,6 +1074,7 @@ mixin DownloadWorkerMixin on DesktopDownloadWorkerMixin {
 
       final childrenCount = parentToChildrenTasks[parentId]?.length ?? 0;
       String? androidP2pMovedPath;
+      bool androidP2pPublicSaved = false;
       if (Platform.isAndroid) {
         try {
           final movedPath = await _exposeAndroidDownloadInPublicStorage(
@@ -1082,6 +1083,8 @@ mixin DownloadWorkerMixin on DesktopDownloadWorkerMixin {
             parentName: parent.name,
             parentLocalPath: parent.localPath,
           );
+          androidP2pPublicSaved =
+              movedPath != null && movedPath.trim().isNotEmpty;
           androidP2pMovedPath = movedPath ?? uniquePath;
           if (childrenCount <= 1) {
             parent.localPath = androidP2pMovedPath;
@@ -1143,6 +1146,7 @@ mixin DownloadWorkerMixin on DesktopDownloadWorkerMixin {
       }
 
       if ((Platform.isIOS || Platform.isAndroid) &&
+          !androidP2pPublicSaved &&
           (_isImagePath(uniquePath) || _isVideoPath(uniquePath))) {
         final galleryRemoteRaw =
             folderRunningTaskInfo[parentId]?['remotePath'] as String?;
@@ -1318,6 +1322,7 @@ mixin DownloadWorkerMixin on DesktopDownloadWorkerMixin {
 
         final childrenCount = parentToChildrenTasks[parentId]?.length ?? 0;
         String? resolvedHistoryPath;
+        bool androidPublicSaved = false;
         if (finalPath != null) {
           resolvedHistoryPath = finalPath;
           if (Platform.isAndroid) {
@@ -1328,6 +1333,8 @@ mixin DownloadWorkerMixin on DesktopDownloadWorkerMixin {
                 parentName: parent.name,
                 parentLocalPath: parent.localPath,
               );
+              androidPublicSaved =
+                  movedPath != null && movedPath.trim().isNotEmpty;
               resolvedHistoryPath = movedPath ?? finalPath;
               if (childrenCount <= 1) {
                 parent.localPath = resolvedHistoryPath;
@@ -1398,6 +1405,7 @@ mixin DownloadWorkerMixin on DesktopDownloadWorkerMixin {
 
         if (finalPath != null &&
             (Platform.isIOS || Platform.isAndroid) &&
+            !androidPublicSaved &&
             (_isImagePath(finalPath) || _isVideoPath(finalPath))) {
           final galleryRemoteRaw = taskInfo?['remotePath'] as String?;
           final galleryRemote =
