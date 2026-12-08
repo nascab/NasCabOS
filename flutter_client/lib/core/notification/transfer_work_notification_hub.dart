@@ -233,40 +233,57 @@ class TransferWorkNotificationHub {
 
   // --- Upload ---
 
+  Future<void> _uploadSerial = Future<void>.value();
+
+  /// 串行执行上传通知的 show / cancel。
+  /// 否则「更早发起的 show」可能在最后一次 cancel 之后才落地，导致通知残留。
+  Future<void> _enqueueUploadOp(Future<void> Function() op) {
+    final next = _uploadSerial.then((_) => op());
+    _uploadSerial = next.then<void>((_) {}, onError: (_, _) {});
+    return next;
+  }
+
   Future<void> uploadWorkBegan() async {
     if (!_active) return;
     _uploadRef += 1;
-    final shouldShow = _uploadRef == 1;
-    await ensureInitialized();
-    if (!shouldShow || _uploadRef <= 0) return;
-    if (!await _notificationsAllowed()) return;
-    await _showOrUpdate(
-      id: _idUpload,
-      channelId: _chUpload,
-      channelName: 'transfer_notification_uploading_title'.tr,
-      channelDescription: 'transfer_notification_uploading_title'.tr,
-      title: 'transfer_notification_uploading_title'.tr,
-      body: 'transfer_notification_uploading_body'.trParams({
-        'displayName': '…',
-        'progress': '',
-        'networkSpeed': '',
-      }),
-      progressPercent: null,
-    );
+    await _enqueueUploadOp(() async {
+      if (_uploadRef <= 0) return;
+      await _showOrUpdate(
+        id: _idUpload,
+        channelId: _chUpload,
+        channelName: 'transfer_notification_uploading_title'.tr,
+        channelDescription: 'transfer_notification_uploading_title'.tr,
+        title: 'transfer_notification_uploading_title'.tr,
+        body: 'transfer_notification_uploading_body'.trParams({
+          'displayName': '…',
+          'progress': '',
+          'networkSpeed': '',
+        }),
+        progressPercent: null,
+      );
+    });
   }
 
   Future<void> uploadWorkEnded() async {
     if (!_active) return;
     _uploadRef = (_uploadRef - 1).clamp(0, 1 << 20);
     if (_uploadRef == 0) {
-      await _cancel(_idUpload);
+      await _enqueueUploadOp(() async {
+        if (_uploadRef <= 0) {
+          await _cancel(_idUpload);
+        }
+      });
     }
   }
 
   Future<void> uploadWorkForceCancel() async {
     if (!_active) return;
     _uploadRef = 0;
-    await _cancel(_idUpload);
+    await _enqueueUploadOp(() async {
+      if (_uploadRef <= 0) {
+        await _cancel(_idUpload);
+      }
+    });
   }
 
   Future<void> uploadProgressThrottled({
@@ -283,20 +300,22 @@ class TransferWorkNotificationHub {
       pct = ((processed / total) * 100).floor().clamp(0, 100);
     }
     final progressText = pct != null ? '$pct%' : '…';
-    if (!await _notificationsAllowed()) return;
-    await _showOrUpdate(
-      id: _idUpload,
-      channelId: _chUpload,
-      channelName: 'transfer_notification_uploading_title'.tr,
-      channelDescription: 'transfer_notification_uploading_title'.tr,
-      title: 'transfer_notification_uploading_title'.tr,
-      body: 'transfer_notification_uploading_body'.trParams({
-        'displayName': displayName,
-        'progress': progressText,
-        'networkSpeed': '',
-      }),
-      progressPercent: pct,
-    );
+    await _enqueueUploadOp(() async {
+      if (_uploadRef <= 0) return;
+      await _showOrUpdate(
+        id: _idUpload,
+        channelId: _chUpload,
+        channelName: 'transfer_notification_uploading_title'.tr,
+        channelDescription: 'transfer_notification_uploading_title'.tr,
+        title: 'transfer_notification_uploading_title'.tr,
+        body: 'transfer_notification_uploading_body'.trParams({
+          'displayName': displayName,
+          'progress': progressText,
+          'networkSpeed': '',
+        }),
+        progressPercent: pct,
+      );
+    });
   }
 
   // --- Photo backup ---

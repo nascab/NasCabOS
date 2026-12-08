@@ -108,6 +108,7 @@ dependencies:
   pdf: ^3.12.0
   flutter_webrtc: ^1.6.2+hotfix.4
   fvp: ^0.40.0
+  elegant_notification: ^2.5.1 # 顶部/右侧通知提示
 
 dependency_overrides:
   # 覆盖 pub 版：修复 Android MediaSession.onPlayPause 未转发（桌面小组件/部分系统播放暂停键无响应）
