@@ -1,6 +1,7 @@
 import { promptAction, window } from '@kit.ArkUI';
 import { common } from '@kit.AbilityKit';
 import { L10n } from '../../../core/localization/L10n';
+import { LanguageService } from '../../../core/localization/LanguageService';
 import { NetworkConfig } from '../../../core/network/NetworkConfig';
 import { SystemBars } from '../../../common/SystemBars';
 import { WindowStore } from '../../../common/WindowStore';
@@ -20,9 +21,9 @@ import {
   InputDialogView,
   RemotePrefDialogView,
   TwofaDialogView,
-  maskPairCode,
-  platformIconResource
+  maskPairCode
 } from './common/AuthUi';
+import { ServerPlatformIcon } from '../../../common/components/ServerPlatformIcon';
 
 /**
  * 服务器列表页，对应 Flutter ServerListView。
@@ -177,10 +178,7 @@ export struct ServerListPage {
       if (this.menuServer !== undefined) {
         // 当前操作的服务器：图标 + 名称 + 地址
         Row({ space: 12 }) {
-          Image(platformIconResource(this.menuServer!.serverPlatform))
-            .width(40)
-            .height(40)
-            .objectFit(ImageFit.Contain)
+          ServerPlatformIcon({ platform: this.menuServer!.serverPlatform, iconSize: 40 })
 
           Column() {
             Text(this.sheetServerTitle(this.menuServer!))
@@ -549,8 +547,13 @@ export struct ServerListPage {
     Column() {
       AuthHeader({
         title: L10n.serverListTitle,
-        // 云朵图标，对应 Flutter Icons.cloud_done
-        icon: $r('sys.symbol.checkmark_icloud_fill')
+        hasBottom: true,
+        actions: () => {
+          this.LanguageSelector()
+        },
+        bottom: () => {
+          this.IgnoreLocalProxyRow()
+        }
       })
 
       Refresh({ refreshing: this.isRefreshing !! }) {
@@ -562,11 +565,17 @@ export struct ServerListPage {
             if (this.vm.discoveredServers.length > 0) {
               this.ServerSection('server_scanned', false)
             }
+            // 列表底部留白，对应 Flutter SizedBox(height: Dimens.s12)
+            Row()
+              .width('100%')
+              .height(12)
           }
           .width('100%')
         }
         .width('100%')
-        .scrollBar(BarState.Auto)
+        // 常显滚动条，对应 Flutter Scrollbar(thumbVisibility/trackVisibility: true)
+        .scrollBar(BarState.On)
+        .scrollBarWidth(8)
         .align(Alignment.Top)
       }
       .onRefreshing(() => {
@@ -579,27 +588,95 @@ export struct ServerListPage {
       .layoutWeight(1)
       .width('100%')
     }
-    // 全屏覆盖，对应 Flutter 手机端半透明卡片
+    // 全屏覆盖，对应 Flutter 手机端 AuthGlassCard（radius 0）
     .width('100%')
     .height('100%')
     .backgroundColor(AuthTheme.cardBg)
+    // 背景图模糊 + 发丝描边，对应 Flutter AuthGlassCard（BackdropFilter sigma 30 + Border.all 0.5）
+    .backdropBlur(30)
+    .border({ width: 0.5, color: AuthTheme.hairline })
     // 内容避让顶部状态栏：AuthHeader 自带 20vp 顶部内边距，这里补偿为状态栏 + 10vp
     .padding({ top: Math.max(this.statusBarHeight - 10, 0) })
     // 背景色延伸到状态栏/导航栏后面，实现完全沉浸（内容仍在安全区内）
     .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
   }
 
+  /** 语言选择器（对齐 Flutter CustomLanguageSelector：30x30 按钮 + 语言弹出菜单） */
+  @Builder
+  LanguageSelector() {
+    Row() {
+      SymbolGlyph($r('sys.symbol.globe_and_keyboard'))
+        .fontSize(20)
+        .fontColor([AuthTheme.textMain])
+    }
+    .width(30)
+    .height(30)
+    .justifyContent(FlexAlign.Center)
+    .alignItems(VerticalAlign.Center)
+    .bindMenu(this.languageMenuItems())
+  }
+
+  private languageMenuItems(): MenuElement[] {
+    const items: MenuElement[] = [];
+    for (const option of LanguageService.getFullLanguageOptions()) {
+      items.push({
+        value: option.label,
+        action: () => {
+          void LanguageService.getInstance().changeLanguage(option.value);
+        }
+      });
+    }
+    return items;
+  }
+
+  /** 忽略本地代理选项：渲染于标题下方、分割线上方，左侧与标题对齐（对齐 Flutter _buildIgnoreLocalProxyRow） */
+  @Builder
+  IgnoreLocalProxyRow() {
+    Row() {
+      Checkbox()
+        .select(this.vm.ignoreLocalProxy)
+        .selectedColor(AuthTheme.primary)
+        .shape(CheckBoxShape.ROUNDED_SQUARE)
+        .width(20)
+        .height(20)
+        .onChange((value: boolean) => {
+          this.vm.setIgnoreLocalProxy(value);
+        })
+      Text(L10n.t('server_ignore_local_proxy', '忽略本地代理'))
+        .fontSize(13)
+        .fontColor(AuthTheme.textMain)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .layoutWeight(1)
+        .margin({ left: 5 })
+      // 帮助图标：点击弹出说明（子组件 onClick 消费事件，不触发整行勾选）
+      SymbolGlyph($r('sys.symbol.questionmark_circle'))
+        .fontSize(16)
+        .fontColor([AuthTheme.textLabel])
+        .margin({ left: 4 })
+        .onClick(() => {
+          this.vm.helpDialog.showInfo(
+            L10n.t('server_ignore_local_proxy', '忽略本地代理'),
+            L10n.t('server_ignore_local_proxy_help',
+              '如果您依赖本地代理连接服务端（如使用了Tailscale/ZeroTier 等组网工具），请取消勾选此项'));
+        })
+    }
+    .width('100%')
+    .padding({ left: 20, right: 20, top: 2, bottom: 6 })
+    .onClick(() => {
+      this.vm.setIgnoreLocalProxy(!this.vm.ignoreLocalProxy);
+    })
+  }
+
   @Builder
   ServerSection(titleKey: string, isSaved: boolean) {
-    // 已保存服务器为空时不显示区域标题（添加入口仍保留）
-    if (!isSaved || this.vm.savedServers.length > 0) {
-      Text(L10n.t(titleKey))
-        .fontSize(14)
-        .fontWeight(FontWeight.Medium)
-        .fontColor(AuthTheme.textSecondary)
-        .width('100%')
-        .padding({ left: 20, right: 20, top: 16, bottom: 8 })
-    }
+    // 区域标题（对齐 Flutter：13 / w600 / onSurface@0.6）
+    Text(L10n.t(titleKey))
+      .fontSize(13)
+      .fontWeight(FontWeight.Medium)
+      .fontColor(AuthTheme.textHint)
+      .width('100%')
+      .padding({ left: 20, right: 20, top: 16, bottom: 8 })
 
     if (isSaved) {
       ForEach(this.vm.savedServers, (server: ServerInfo) => {
@@ -607,8 +684,8 @@ export struct ServerListPage {
           this.ServerItem(server)
         }
         .width('100%')
+        // 左右内边距由外层容器承担：卡片自身 width 100%，再叠加 margin 会溢出父容器
         .padding({ left: 16, right: 16 })
-        .margin({ top: 4 })
       }, (server: ServerInfo) => `saved-${JSON.stringify(server)}`)
 
       // 添加服务器按钮
@@ -619,7 +696,6 @@ export struct ServerListPage {
       }
       .width('100%')
       .padding({ left: 16, right: 16 })
-      .margin({ top: 4 })
 
       // 使用配对码添加服务器
       Column() {
@@ -629,7 +705,6 @@ export struct ServerListPage {
       }
       .width('100%')
       .padding({ left: 16, right: 16 })
-      .margin({ top: 4 })
     } else {
       ForEach(this.vm.discoveredServers, (server: ServerInfo) => {
         Column() {
@@ -637,140 +712,144 @@ export struct ServerListPage {
         }
         .width('100%')
         .padding({ left: 16, right: 16 })
-        .margin({ top: 4 })
       }, (server: ServerInfo) => `disc-${JSON.stringify(server)}`)
     }
   }
 
   @Builder
   ServerItem(server: ServerInfo) {
-    Row() {
-      Image(platformIconResource(server.serverPlatform))
-        .width(50)
-        .height(50)
-        // mac 图标资源为 133x100 非正方形，Contain 完整显示避免左右被裁切（对齐 Flutter scaleDown）
-        .objectFit(ImageFit.Contain)
+    Column() {
+      // 第一行：平台小图标 + 本机标识 + 服务器名称 + 选择箭头/更多菜单
+      Row() {
+        // 平台图标：浅色圆角底板 + 品牌字形（对齐 Flutter ServerPlatformIcon，size 22）
+        ServerPlatformIcon({ platform: server.serverPlatform, iconSize: 22 })
+          .margin({ right: 8 })
 
-      Column() {
-        Row({ space: 6 }) {
-          if (server.isLocalServer) {
-            // 本机 提示标签，对应 Flutter CustomTag（secondary 背景 + 白色文字）
-            Text(L10n.serverLocalServer)
-              .fontSize(10)
-              .fontColor(Color.White)
-              .backgroundColor(AuthTheme.secondary)
-              .borderRadius(4)
-              .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-          }
-          Text(server.displayHostName +
-          (server.serverName.length > 0 ? ` (${server.serverName})` : ''))
-            .fontSize(16)
-            .fontWeight(FontWeight.Bold)
-            .fontColor(AuthTheme.textMain)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .layoutWeight(1)
+        if (server.isLocalServer) {
+          // 本机 提示标签，对应 Flutter CustomTag（secondary 背景 + 白色文字）
+          Text(L10n.serverLocalServer)
+            .fontSize(11)
+            .fontColor(Color.White)
+            .backgroundColor(AuthTheme.secondary)
+            .borderRadius(6)
+            .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+            .margin({ right: 8 })
         }
-        .width('100%')
 
-        // 地址行：开启启动自动登录时左侧显示闪电标识（对齐 Flutter 地址行布局）
-        Row({ space: 4 }) {
-          if (server.autoLoginOnStartup) {
-            SymbolGlyph($r('sys.symbol.bolt'))
-              .fontSize(16)
-              .fontColor([AuthTheme.primary])
+        Text(server.displayHostName +
+        (server.serverName.length > 0 ? ` (${server.serverName})` : ''))
+          .fontSize(15)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(AuthTheme.textMain)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .layoutWeight(1)
+
+        if (server.isAutoScanned) {
+          // 自动发现的服务器显示选择箭头
+          Image($r('sys.media.ohos_ic_public_arrow_right'))
+            .width(18)
+            .height(18)
+            .fillColor(AuthTheme.text40)
+            .margin({ left: 4 })
+        } else {
+          // 已保存的服务器显示横向三点菜单，点击弹出更多菜单（对齐 Flutter more_horiz 28x28）
+          Row({ space: 3 }) {
+            Circle()
+              .width(3.5)
+              .height(3.5)
+              .fill(AuthTheme.textLabel)
+            Circle()
+              .width(3.5)
+              .height(3.5)
+              .fill(AuthTheme.textLabel)
+            Circle()
+              .width(3.5)
+              .height(3.5)
+              .fill(AuthTheme.textLabel)
           }
-          Text(server.isP2p ? 'P2P' : server.serverUrl)
-            .fontSize(14)
-            .fontColor(AuthTheme.textSecondary)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .layoutWeight(1)
-        }
-        .width('100%')
-        .margin({ top: 4 })
-
-        if (server.hasPairCode()) {
-          Text(L10n.serverPairCodeDisplay(maskPairCode(server.pairCode ?? '')))
-            .fontSize(14)
-            .fontColor(AuthTheme.textSecondary)
-            .margin({ top: 4 })
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .width('100%')
-
-          // 远程连接偏好信息行「远程连接偏好: P2P直连优先 / P2P中继优先」+ 内联编辑图标（对齐 Flutter）
-          Row({ space: 4 }) {
-            Text(`${L10n.serverRemoteConnectPref}: ${server.p2pRelayPreferred ? L10n.remotePrefRelayFirst : L10n.remotePrefDirectFirst}`)
-              .fontSize(14)
-              .fontColor(AuthTheme.textSecondary)
-              .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-              .layoutWeight(1)
-            // 内联编辑图标：点击打开远程连接偏好对话框（子组件 onClick 消费事件，不触发整项点击）
-            SymbolGlyph($r('sys.symbol.pencil_line'))
-              .fontSize(16)
-              .fontColor([AuthTheme.textSecondary])
-              .padding(4)
-              .onClick(() => {
-                this.vm.handleMenuSelection('remote_pref', server);
-              })
-          }
-          .width('100%')
+          .width(28)
+          .height(28)
+          .justifyContent(FlexAlign.Center)
           .alignItems(VerticalAlign.Center)
-          .margin({ top: 4 })
-        }
-
-        if (server.username !== undefined && server.username.length > 0) {
-          Text(`${L10n.username}:${server.username}`)
-            .fontSize(14)
-            .fontColor(AuthTheme.textSecondary)
-            .margin({ top: 4 })
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .width('100%')
+          .margin({ left: 4 })
+          .onClick(() => {
+            this.openServerMenu(server);
+          })
         }
       }
-      .alignItems(HorizontalAlign.Start)
-      .layoutWeight(1)
-      .margin({ left: 12 })
+      .width('100%')
 
-      if (server.isAutoScanned) {
-        // 自动发现的服务器显示选择箭头
-        Image($r('sys.media.ohos_ic_public_arrow_right'))
-          .width(16)
-          .height(16)
-          .fillColor(AuthTheme.textSecondary)
-          .margin({ right: 6 })
-      } else {
-        // 已保存的服务器显示竖向三点菜单，点击弹出更多菜单（对齐 Flutter PopupMenuButton）
-        Column({ space: 3 }) {
-          Circle()
-            .width(3.5)
-            .height(3.5)
-            .fill(AuthTheme.textSecondary)
-          Circle()
-            .width(3.5)
-            .height(3.5)
-            .fill(AuthTheme.textSecondary)
-          Circle()
-            .width(3.5)
-            .height(3.5)
-            .fill(AuthTheme.textSecondary)
+      // 地址行：开启启动自动登录时左侧显示闪电标识（对齐 Flutter 地址行布局）
+      Row({ space: 4 }) {
+        if (server.autoLoginOnStartup) {
+          SymbolGlyph($r('sys.symbol.bolt'))
+            .fontSize(15)
+            .fontColor([AuthTheme.primary])
         }
-        .justifyContent(FlexAlign.Center)
-        .alignItems(HorizontalAlign.Center)
-        .padding({ left: 9, right: 9, top: 11, bottom: 11 })
-        .margin({ right: 6 })
-        .onClick(() => {
-          this.openServerMenu(server);
-        })
+        Text(server.isP2p ? 'P2P' : server.serverUrl)
+          .fontSize(13)
+          .fontColor(AuthTheme.textHint)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .layoutWeight(1)
+      }
+      .width('100%')
+      .margin({ top: 6 })
+
+      if (server.hasPairCode()) {
+        Text(L10n.serverPairCodeDisplay(maskPairCode(server.pairCode ?? '')))
+          .fontSize(13)
+          .fontColor(AuthTheme.textHint)
+          .margin({ top: 4 })
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .width('100%')
+
+        // 远程连接偏好信息行「远程连接偏好: P2P直连优先 / P2P中继优先」+ 内联编辑图标（对齐 Flutter）
+        Row({ space: 4 }) {
+          Text(`${L10n.serverRemoteConnectPref}: ${server.p2pRelayPreferred ? L10n.remotePrefRelayFirst : L10n.remotePrefDirectFirst}`)
+            .fontSize(13)
+            .fontColor(AuthTheme.textHint)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1)
+          // 内联编辑图标：点击打开远程连接偏好对话框（子组件 onClick 消费事件，不触发整项点击）
+          Row() {
+            SymbolGlyph($r('sys.symbol.pencil_line'))
+              .fontSize(15)
+              .fontColor([AuthTheme.textLabel])
+          }
+          .width(26)
+          .height(26)
+          .justifyContent(FlexAlign.Center)
+          .alignItems(VerticalAlign.Center)
+          .onClick(() => {
+            this.vm.handleMenuSelection('remote_pref', server);
+          })
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
+        .margin({ top: 4 })
+      }
+
+      if (server.username !== undefined && server.username.length > 0) {
+        Text(`${L10n.username}:${server.username}`)
+          .fontSize(13)
+          .fontColor(AuthTheme.textHint)
+          .margin({ top: 4 })
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .width('100%')
       }
     }
     .width('100%')
-    .padding(16)
-    .backgroundColor(AuthTheme.nestedCard)
-    .borderRadius(12)
+    .alignItems(HorizontalAlign.Start)
+    .padding(14)
+    .backgroundColor(AuthTheme.insetFill)
+    .border({ width: 0.5, color: AuthTheme.hairline })
+    .borderRadius(14)
+    .margin({ top: 2, bottom: 6 })
     .onClick(() => {
       void this.vm.handleServerTap(server);
     })
@@ -779,31 +858,38 @@ export struct ServerListPage {
   @Builder
   AddServerItem(icon: Resource, titleKey: string, onTap: () => void) {
     Row() {
-      // 图标容器：主题主色 60% 透明，对应 Flutter AddServerItemView
+      // 图标：淡色圆角方块 + 主色图标，对应 Flutter AddServerItemView
       Column() {
         SymbolGlyph(icon)
-          .fontSize(32)
-          .fontColor([Color.White])
+          .fontSize(22)
+          .fontColor([AuthTheme.primary])
       }
-      .width(50)
-      .height(50)
+      .width(40)
+      .height(40)
       .justifyContent(FlexAlign.Center)
       .alignItems(HorizontalAlign.Center)
-      .backgroundColor(AuthTheme.primary60)
-      .borderRadius(8)
+      .backgroundColor(AuthTheme.primary16)
+      .borderRadius(10)
 
       // 绑定内解析语言key：切换语言后自动刷新（@Builder 按值传参不会随状态更新）
       Text(L10n.t(titleKey))
-        .fontSize(16)
-        .fontWeight(FontWeight.Bold)
+        .fontSize(15)
+        .fontWeight(FontWeight.Medium)
         .fontColor(AuthTheme.textMain)
         .layoutWeight(1)
         .margin({ left: 12 })
+
+      Image($r('sys.media.ohos_ic_public_arrow_right'))
+        .width(18)
+        .height(18)
+        .fillColor(AuthTheme.text40)
     }
     .width('100%')
-    .padding(16)
-    .backgroundColor(AuthTheme.nestedCard)
-    .borderRadius(12)
+    .padding(14)
+    .backgroundColor(AuthTheme.insetFill)
+    .border({ width: 0.5, color: AuthTheme.hairline })
+    .borderRadius(14)
+    .margin({ top: 2, bottom: 6 })
     .onClick(() => onTap())
   }
 

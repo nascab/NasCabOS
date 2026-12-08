@@ -56,6 +56,14 @@ export class AuthTheme {
   static readonly textDimmed: Resource = $r('app.color.auth_text_dimmed');
   /** 极淡分割线，对应 onSurface.withValues(alpha:0.08) */
   static readonly dividerFaint: Resource = $r('app.color.auth_divider_faint');
+  /** 发丝描边（玻璃卡片/列表项），对应 AuthAppleStyle.hairline 暗色 white@0.12 */
+  static readonly hairline: Resource = $r('app.color.auth_hairline');
+  /** 内嵌卡片（列表项/添加按钮）填充，对应 AuthAppleStyle.insetFill 暗色 white@0.06 */
+  static readonly insetFill: Resource = $r('app.color.auth_inset_fill');
+  /** 主色 16% 透明（添加服务器图标容器），对应 primary.withValues(alpha:0.16) */
+  static readonly primary16: Resource = $r('app.color.auth_primary_16');
+  /** 弱化图标/箭头，对应 onSurface.withValues(alpha:0.4) */
+  static readonly text40: Resource = $r('app.color.auth_text_40');
 }
 
 /** 通用确认/信息对话框状态 */
@@ -180,6 +188,20 @@ export struct AuthHeader {
   @Param showBack: boolean = false;
   @Param onBack: () => void = () => {
   };
+  /** 标题行右侧操作区（如语言选择器） */
+  @BuilderParam actions: () => void = this.emptyActions;
+  /** 标题行下方、分割线上方的附加内容（如设置项行） */
+  @BuilderParam bottom: () => void = this.emptyBottom;
+  /** 存在 bottom 时收紧标题行底部间距，由 bottom 自身控制节奏（对齐 Flutter CustomAuthHeader） */
+  @Param hasBottom: boolean = false;
+
+  @Builder
+  emptyActions() {
+  }
+
+  @Builder
+  emptyBottom() {
+  }
 
   build() {
     Column() {
@@ -201,21 +223,21 @@ export struct AuthHeader {
         }
         if (this.icon !== undefined) {
           SymbolGlyph(this.icon)
-            .fontSize(24)
-            .fontColor([AuthTheme.textMain])
-            .margin({ right: 12 })
+            .fontSize(22)
+            .fontColor([AuthTheme.primary])
+            .margin({ right: 10 })
         }
         Column() {
           Text(this.title)
-            .fontSize(18)
-            .fontWeight(FontWeight.Bold)
+            .fontSize(20)
+            .fontWeight(FontWeight.Medium)
             .fontColor(AuthTheme.textMain)
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
           if (this.subtitle.length > 0) {
             Text(this.subtitle)
-              .fontSize(12)
-              .fontColor(AuthTheme.textSecondary)
+              .fontSize(13)
+              .fontColor(AuthTheme.textHint)
               .margin({ top: 4 })
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -223,14 +245,19 @@ export struct AuthHeader {
         }
         .alignItems(HorizontalAlign.Start)
         .layoutWeight(1)
+
+        this.actions()
       }
       .width('100%')
-      .padding({ left: 20, right: 20, top: 20, bottom: 20 })
+      .padding({ left: 20, right: 20, top: 20, bottom: this.hasBottom ? 4 : 18 })
 
-      // 分割线，对应 CustomDivider
+      // 标题行下方的附加内容（位于分割线之上）
+      this.bottom()
+
+      // 发丝分割线，对应 CustomDivider（height/thickness 0.5）
       Divider()
-        .color(AuthTheme.divider)
-        .strokeWidth(1)
+        .color(AuthTheme.hairline)
+        .strokeWidth(0.5)
         .margin({ left: 20, right: 20 })
     }
     .width('100%')
@@ -246,18 +273,6 @@ export struct AuthBackground {
       .height('100%')
       .objectFit(ImageFit.Cover)
       .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
-  }
-}
-
-/** 根据服务器平台返回图标资源，对应 Flutter ServerItemView._getPlatformIcon */
-export function platformIconResource(platform: string): Resource {
-  switch (platform.toLowerCase()) {
-    case 'darwin':
-      return $r('app.media.server_mac');
-    case 'win32':
-      return $r('app.media.server_windows');
-    default:
-      return $r('app.media.server_linux');
   }
 }
 

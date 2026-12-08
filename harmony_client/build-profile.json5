@@ -7,11 +7,11 @@
         "material": {
           "certpath": "/Users/zcz/.ohos/config/default_harmony_client_wrVh-UoBcx_V0fIJa7A0w3qSryG2NUfJQFFvbk3sr5Y=.cer",
           "keyAlias": "debugKey",
-          "keyPassword": "0000001B5B3F89558A76627C75D3EB54A17AB55D6EB77DFBF6531668B76EFC56FAFCEBF40691B47EF4951D",
+          "keyPassword": "0000001B64797E831F20A6188E73136D3366ED4DA78DE0D3B5B5D45D0A3C7D2483E23E7CC9864DDD585F36",
           "profile": "/Users/zcz/.ohos/config/default_harmony_client_wrVh-UoBcx_V0fIJa7A0w3qSryG2NUfJQFFvbk3sr5Y=.p7b",
           "signAlg": "SHA256withECDSA",
           "storeFile": "/Users/zcz/.ohos/config/default_harmony_client_wrVh-UoBcx_V0fIJa7A0w3qSryG2NUfJQFFvbk3sr5Y=.p12",
-          "storePassword": "0000001B450B9783140C202C912E643A17E37E78F3E2C72E26DB66016146F6B3EF1D01854314098054199D"
+          "storePassword": "0000001B065F3FFEAA912119F0B79BD8711423A364D45535873EF82E3FBF937672A91295FC7E22864D3349"
         }
       },
       {
@@ -20,11 +20,11 @@
         "material": {
           "certpath": "/Users/zcz/Library/CloudStorage/OneDrive-Personal/NasCab/鸿蒙-nascabos资料/nascabos-new.cer",
           "keyAlias": "nascabos",
-          "keyPassword": "0000001BDF23F3008BED51D8706E608BDB78F9BD98E784848AC70C7BC7422BE43988C0B6C1D96C4FF86E2F",
+          "keyPassword": "0000001BF8A1B8FB0CE3B2BDCAD0F42C27EF574A5FBE6AEF47A4F039EDFB561ECB2324EEA32799731428BB",
           "profile": "/Users/zcz/Library/CloudStorage/OneDrive-Personal/NasCab/鸿蒙-nascabos资料/nascabosRelease.p7b",
           "signAlg": "SHA256withECDSA",
           "storeFile": "/Users/zcz/Library/CloudStorage/OneDrive-Personal/NasCab/鸿蒙-nascabos资料/publish-key.p12",
-          "storePassword": "0000001BC6AA1FB42CB425DE5EFD428A962EBF883B0FFA6AD7C47C2024469F626EB1C1AFF22871059FD206"
+          "storePassword": "0000001B5EC8513D26F4697BC5F8029B11ED47A69E3243FA6CB9FB627C66C6DB17A5099A35A4AD4C21A8E8"
         }
       }
     ],
@@ -44,7 +44,7 @@
       },
       {
         "name": "default",
-        "signingConfig": "publish",
+        "signingConfig": "default",
         "targetSdkVersion": "6.0.2(22)",
         "compatibleSdkVersion": "6.0.2(22)",
         "runtimeOS": "HarmonyOS",

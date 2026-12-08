@@ -1678,6 +1678,8 @@
   "server_p2p_session_invalid": "Ошибка сервиса кода сопряжения",
   "server_p2p_ws_url_invalid": "Неверный URL канала P2P",
   "server_pair_code_display": "Код: @code",
+  "server_ignore_local_proxy": "Игнорировать локальный прокси",
+  "server_ignore_local_proxy_help": "Если вы подключаетесь к серверу через локальный прокси, снимите этот флажок",
   "server_pair_code_empty": "Код не может быть пустым",
   "server_pair_code_how_content": "Включите на NasCab OS: Сервис -> Удалённый доступ. Затем получите код. Код позволяет достичь хоста из любого места.",
   "server_pair_code_how_link": "Как получить код?",

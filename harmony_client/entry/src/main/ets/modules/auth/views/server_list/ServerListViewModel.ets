@@ -4,6 +4,7 @@ import { LoginResponse, ServerStatusResponse } from '../../models/LoginResponse'
 import { ServerStorageService } from '../../../../core/storage/ServerStorageService';
 import { APIClient } from '../../../../core/network/APIClient';
 import { NetworkConfig } from '../../../../core/network/NetworkConfig';
+import { ProxyBypassConfig } from '../../../../core/network/ProxyBypassConfig';
 import { ConnectChannelManager } from '../../../../core/network/ConnectChannelManager';
 import { UdpBroadcastListener } from '../../../../core/network/UdpBroadcastListener';
 import { P2PService } from '../../../../p2p/P2PService';
@@ -170,6 +171,8 @@ export class ServerListViewModel {
   @Trace showCreateAdminView: boolean = false;
   @Trace selectedServer: ServerInfo | undefined = undefined;
   @Trace isTapConnecting: boolean = false;
+  /** 是否忽略本地代理（默认开启，所有网络请求直连） */
+  @Trace ignoreLocalProxy: boolean = ProxyBypassConfig.enabled;
   /** 当前点击登录的服务器：登录中对话框展示其信息（对齐 Flutter _tappingServerItem，不清空供二次密码/2FA 复用） */
   @Trace tappingServer: ServerInfo | undefined = undefined;
 
@@ -222,6 +225,13 @@ export class ServerListViewModel {
 
   destroy(): void {
     this.udpListener.stopListening();
+  }
+
+  /// 切换「忽略本地代理」：写入本地缓存，并对所有网络请求即时生效（对齐 Flutter setIgnoreLocalProxy）
+  setIgnoreLocalProxy(value: boolean): void {
+    this.ignoreLocalProxy = value;
+    ProxyBypassConfig.enabled = value;
+    void PreferencesStore.getInstance().setBool(ProxyBypassConfig.cacheKey, value);
   }
 
   private async ensurePrivacyConsent(): Promise<boolean> {

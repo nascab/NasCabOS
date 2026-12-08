@@ -1678,6 +1678,8 @@
   "server_p2p_session_invalid": "Erreur de service code d'appairage",
   "server_p2p_ws_url_invalid": "URL canal P2P invalide",
   "server_pair_code_display": "Code d'appairage : @code",
+  "server_ignore_local_proxy": "Ignorer le proxy local",
+  "server_ignore_local_proxy_help": "Si vous utilisez un proxy local pour vous connecter au serveur, veuillez décocher cette option",
   "server_pair_code_empty": "Le code d'appairage ne peut pas être vide",
   "server_pair_code_how_content": "Après connexion, activez-le dans Service -> Accès distant pour obtenir le code d'appairage. Avec le code d'appairage, vous pouvez accéder à votre hôte n'importe où.",
   "server_pair_code_how_link": "Comment obtenir un code d'appairage ?",

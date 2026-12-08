@@ -2,6 +2,7 @@ import { http, connection } from '@kit.NetworkKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { APIClient, HttpMethod } from './APIClient';
 import { NetworkConfig } from './NetworkConfig';
+import { ProxyBypassConfig } from './ProxyBypassConfig';
 import { PreferencesStore } from '../storage/PreferencesStore';
 import { CacheKeys } from '../storage/CacheKeys';
 import { ServerStorageService } from '../storage/ServerStorageService';
@@ -996,6 +997,7 @@ export class ConnectChannelManager {
           connectTimeout: timeout,
           readTimeout: timeout,
           expectDataType: http.HttpDataType.STRING,
+          usingProxy: ProxyBypassConfig.usingProxy(url),
           remoteValidation: 'skip'
         });
         if (res.responseCode !== 200) {

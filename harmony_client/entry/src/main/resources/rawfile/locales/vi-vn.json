@@ -1678,6 +1678,8 @@
   "server_p2p_session_invalid": "Dịch vụ mã ghép đôi trả về ngoại lệ",
   "server_p2p_ws_url_invalid": "Địa chỉ kênh P2P không hợp lệ",
   "server_pair_code_display": "Mã ghép đôi：@code",
+  "server_ignore_local_proxy": "Bỏ qua proxy cục bộ",
+  "server_ignore_local_proxy_help": "Nếu bạn phụ thuộc vào proxy cục bộ để kết nối với máy chủ, vui lòng bỏ chọn tùy chọn này",
   "server_pair_code_empty": "Mã ghép đôi không được để trống",
   "server_pair_code_how_content": "Sau khi đăng nhập, vào Dịch vụ->Truy cập từ xa bật, sẽ nhận được mã ghép đôi, sử dụng mã ghép đôi có thể tìm thấy máy chủ của bạn mọi lúc mọi nơi",
   "server_pair_code_how_link": "Làm thế nào để lấy mã ghép đôi?",

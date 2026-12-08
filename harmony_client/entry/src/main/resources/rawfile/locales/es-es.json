@@ -1678,6 +1678,8 @@
   "server_p2p_session_invalid": "Error del servicio de código de emparejamiento",
   "server_p2p_ws_url_invalid": "URL de canal P2P inválida",
   "server_pair_code_display": "Código de emparejamiento: @code",
+  "server_ignore_local_proxy": "Ignorar proxy local",
+  "server_ignore_local_proxy_help": "Si depende de un proxy local para conectarse al servidor, desactive esta opción",
   "server_pair_code_empty": "El código de emparejamiento no puede estar vacío",
   "server_pair_code_how_content": "Habilítalo en NasCab OS: Servicio -> Acceso remoto. Luego puedes obtener el código de emparejamiento. El código de emparejamiento te permite alcanzar tu host desde cualquier lugar.",
   "server_pair_code_how_link": "¿Cómo obtener un código de emparejamiento?",

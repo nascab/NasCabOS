@@ -2,6 +2,7 @@ import { util } from '@kit.ArkTS';
 import { http } from '@kit.NetworkKit';
 import { APIClient, HttpMethod, HttpResult, P2pRequestSender } from '../core/network/APIClient';
 import { NetworkConfig } from '../core/network/NetworkConfig';
+import { ProxyBypassConfig } from '../core/network/ProxyBypassConfig';
 import { PreferencesStore } from '../core/storage/PreferencesStore';
 import { CacheKeys } from '../core/storage/CacheKeys';
 import { ServerStorageService } from '../core/storage/ServerStorageService';
@@ -406,6 +407,7 @@ export class P2PService implements P2pRequestSender {
       connectTimeout: NetworkConfig.DEFAULT_TIMEOUT_MS,
       readTimeout: NetworkConfig.DEFAULT_TIMEOUT_MS,
       expectDataType: http.HttpDataType.STRING,
+      usingProxy: ProxyBypassConfig.usingProxy(url),
       remoteValidation: 'skip',
     });
     req.destroy();

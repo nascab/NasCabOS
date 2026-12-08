@@ -1678,6 +1678,8 @@
   "server_p2p_session_invalid": "Erro do serviço de código de pareamento",
   "server_p2p_ws_url_invalid": "URL de canal P2P inválida",
   "server_pair_code_display": "Código de pareamento: @code",
+  "server_ignore_local_proxy": "Ignorar proxy local",
+  "server_ignore_local_proxy_help": "Se você depende de um proxy local para conectar ao servidor, desmarque esta opção",
   "server_pair_code_empty": "Código de pareamento não pode estar vazio",
   "server_pair_code_how_content": "Ative-o no NasCab OS: Serviço -> Acesso Remoto. Então você pode obter o código de pareamento. O código de pareamento permite alcançar seu host em qualquer lugar.",
   "server_pair_code_how_link": "Como obter um código de pareamento?",

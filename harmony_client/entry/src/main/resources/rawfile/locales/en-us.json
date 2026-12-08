@@ -1685,6 +1685,8 @@
   "server_p2p_session_invalid": "Pair code service error",
   "server_p2p_ws_url_invalid": "Invalid P2P channel URL",
   "server_pair_code_display": "Pair code: @code",
+  "server_ignore_local_proxy": "Ignore local proxy",
+  "server_ignore_local_proxy_help": "If you rely on a local proxy to connect to the server (e.g. Tailscale, ZeroTier), please uncheck this option",
   "server_pair_code_empty": "Pair code cannot be empty",
   "server_pair_code_how_content": "Enable it on NasCab OS: Service -> Remote Access. Then you can get the pair code. Pair code lets you reach your host anywhere.",
   "server_pair_code_how_link": "How to get a pair code?",

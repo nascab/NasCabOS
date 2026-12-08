@@ -103,6 +103,22 @@
     {
       "name": "auth_divider_faint",
       "value": "#14FFFFFF"
+    },
+    {
+      "name": "auth_hairline",
+      "value": "#1FFFFFFF"
+    },
+    {
+      "name": "auth_inset_fill",
+      "value": "#0FFFFFFF"
+    },
+    {
+      "name": "auth_primary_16",
+      "value": "#29007AFF"
+    },
+    {
+      "name": "auth_text_40",
+      "value": "#66FFFFFF"
     }
   ]
 }

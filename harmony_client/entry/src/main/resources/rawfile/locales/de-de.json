@@ -1678,6 +1678,8 @@
   "server_p2p_session_invalid": "Pairing-Code-Dienstfehler",
   "server_p2p_ws_url_invalid": "Ungültige P2P-Kanal-URL",
   "server_pair_code_display": "Pairing-Code: @code",
+  "server_ignore_local_proxy": "Lokalen Proxy ignorieren",
+  "server_ignore_local_proxy_help": "Wenn Sie für die Verbindung zum Server einen lokalen Proxy nutzen, deaktivieren Sie bitte diese Option",
   "server_pair_code_empty": "Pairing-Code darf nicht leer sein",
   "server_pair_code_how_content": "Aktivieren Sie es auf NasCab OS: Dienst -> Fernzugriff.",
   "server_pair_code_how_link": "Wie erhält man einen Pairing-Code?",

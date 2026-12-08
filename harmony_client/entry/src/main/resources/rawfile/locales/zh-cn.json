@@ -1685,6 +1685,8 @@
   "server_p2p_session_invalid": "配对码服务返回异常",
   "server_p2p_ws_url_invalid": "P2P 通道地址无效",
   "server_pair_code_display": "配对码：@code",
+  "server_ignore_local_proxy": "忽略本地代理",
+  "server_ignore_local_proxy_help": "如果您依赖本地代理连接服务端（如使用了Tailscale/ZeroTier 等组网工具），请取消勾选此项",
   "server_pair_code_empty": "配对码不能为空",
   "server_pair_code_how_content": "登录后，服务->远程访问 中开启，即可获得配对码，使用配对码可以随时随地找到您的主机",
   "server_pair_code_how_link": "如何获取配对码?",

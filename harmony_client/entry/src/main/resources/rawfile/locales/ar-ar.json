@@ -1678,6 +1678,8 @@
   "server_p2p_session_invalid": "خطأ في خدمة رمز الاقتران",
   "server_p2p_ws_url_invalid": "عنوان قناة P2P غير صالح",
   "server_pair_code_display": "رمز الاقتران: @code",
+  "server_ignore_local_proxy": "تجاهل الوكيل المحلي",
+  "server_ignore_local_proxy_help": "إذا كنت تعتمد على وكيل محلي للاتصال بالخادم، فيرجى إلغاء تحديد هذا الخيار",
   "server_pair_code_empty": "لا يمكن أن يكون رمز الاقتران فارغًا",
   "server_pair_code_how_content": "فعله على NasCab OS: الخدمة -> الوصول عن بُعد. بعد ذلك يمكنك الحصول على رمز الاقتران. رمز الاقتران يسمح لك بالوصول إلى المضيف من أي مكان.",
   "server_pair_code_how_link": "كيفية الحصول على رمز اقتران؟",

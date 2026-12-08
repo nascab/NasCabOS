@@ -1678,6 +1678,8 @@
   "server_p2p_session_invalid": "Layanan kode pencocokan mengembalikan anomali",
   "server_p2p_ws_url_invalid": "Alamat channel P2P tidak valid",
   "server_pair_code_display": "Kode Pencocokan: @code",
+  "server_ignore_local_proxy": "Abaikan proxy lokal",
+  "server_ignore_local_proxy_help": "Jika Anda bergantung pada proxy lokal untuk terhubung ke server, harap hapus centang opsi ini",
   "server_pair_code_empty": "Kode pencocokan tidak boleh kosong",
   "server_pair_code_how_content": "Setelah login, aktifkan di Layanan -> Akses Remote, Anda akan mendapatkan kode pencocokan, gunakan kode pencocokan dapat menemukan host Anda kapan saja dan di mana saja",
   "server_pair_code_how_link": "Bagaimana Cara Mendapatkan Kode Pencocokan?",

@@ -3,6 +3,7 @@ import { deviceInfo } from '@kit.BasicServicesKit';
 import { APIState } from './APIState';
 import { APIResponse } from './APIResponse';
 import { NetworkConfig } from './NetworkConfig';
+import { ProxyBypassConfig } from './ProxyBypassConfig';
 import { L10n } from '../localization/L10n';
 import { PreferencesStore } from '../storage/PreferencesStore';
 import { CacheKeys } from '../storage/CacheKeys';
@@ -176,6 +177,7 @@ export class APIClient {
         readTimeout: timeoutMs,
         expectDataType: http.HttpDataType.STRING,
         usingProtocol: http.HttpProtocol.HTTP1_1,
+        usingProxy: ProxyBypassConfig.usingProxy(fullUrl),
         remoteValidation: 'skip',
       });
       req.destroy();
@@ -298,6 +300,7 @@ export class APIClient {
       readTimeout: timeout,
       expectDataType: http.HttpDataType.STRING,
       usingProtocol: http.HttpProtocol.HTTP1_1,
+      usingProxy: ProxyBypassConfig.usingProxy(fullUrl),
       remoteValidation: 'skip',
     });
     req.destroy();

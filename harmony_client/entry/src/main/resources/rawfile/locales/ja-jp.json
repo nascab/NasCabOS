@@ -1678,6 +1678,8 @@
   "server_p2p_session_invalid": "ペアリングコードサービスエラー",
   "server_p2p_ws_url_invalid": "無効な P2P チャンネル URL",
   "server_pair_code_display": "ペアリングコード：@code",
+  "server_ignore_local_proxy": "ローカルプロキシを無視",
+  "server_ignore_local_proxy_help": "ローカルプロキシ経由でサーバーに接続している場合は、このオプションのチェックを外してください",
   "server_pair_code_empty": "ペアリングコードは空にできません",
   "server_pair_code_how_content": "ログイン後、サービス -> リモートアクセスで有効にすると、ペアリングコードを取得できます。ペアリングコードを使用すると、いつでもどこでもホストに接続できます。",
   "server_pair_code_how_link": "ペアリングコードの取得方法は？",
