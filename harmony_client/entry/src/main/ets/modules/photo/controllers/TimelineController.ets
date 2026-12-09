@@ -859,15 +859,6 @@ export class TimelineController {
     void this.refreshTimeline();
   }
 
-  /** 设置年份筛选（年视图点击卡片进入该年时间线；year=0 表示全部年份） */
-  setYearFilter(y: number): void {
-    if (this.year === y) {
-      return;
-    }
-    this.year = y;
-    void this.refreshTimeline();
-  }
-
   changeItemSize(delta: number): void {
     this.setItemSize(this.itemSize + delta);
   }

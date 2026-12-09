@@ -123,19 +123,10 @@ export struct PhotoMainPage {
     this.applyTimelineMode('timeline', false);
   }
 
-  /**
-   * 切换时间线模式（模式栏/搜索共用）：先清年份筛选再切模式，
-   * 保证只触发一次刷新（避免两次 refreshTimeline 触发 loadingTimeline 互斥被吞）。
-   */
+  /** 切换时间线模式（模式栏/搜索共用）：退出按年视图并切到目标模式 */
   private applyTimelineMode(listType: string, loadTheDay: boolean): void {
     this.yearMode = false;
-    const hadYearFilter: boolean = this.ctrl.year !== 0;
-    this.ctrl.year = 0;
-    const modeChanged: boolean = this.ctrl.listType !== listType || this.ctrl.loadTheDay !== loadTheDay;
     this.ctrl.setTimelineMode(listType, loadTheDay);
-    if (hadYearFilter && !modeChanged) {
-      void this.ctrl.refreshTimeline();
-    }
   }
 
   /** 相册创建入口弹层（对齐 Flutter _showAlbumCreateSheet：自建相册/智能相册/照片合集） */
@@ -178,12 +169,7 @@ export struct PhotoMainPage {
             Column() {
               if (this.currentTab === 0) {
                 if (this.yearMode) {
-                  PhotoTimelineYearView({
-                    ctrl: this.ctrl,
-                    onYearPicked: (_y: number): void => {
-                      this.yearMode = false;
-                    }
-                  })
+                  PhotoTimelineYearView()
                 } else {
                   PhotoTimelineView({ ctrl: this.ctrl, showSearchAction: false })
                 }

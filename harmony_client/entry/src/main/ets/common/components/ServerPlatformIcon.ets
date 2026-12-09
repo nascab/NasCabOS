@@ -134,11 +134,22 @@ export struct ServerPlatformIcon {
     ctx.fill(leaf);
   }
 
+  /**
+   * 追加一个独立椭圆子路径。
+   * Canvas 的 ellipse() 会从当前点连一条直线到椭圆起点，同一路径里连续追加多个形状时
+   * 会在它们之间产生填充细条（例如喙到脚之间的橙色条），必须先 moveTo 到椭圆起点。
+   */
+  private static addEllipse(path: Path2D, cx: number, cy: number, rx: number, ry: number): void {
+    path.moveTo(cx + rx, cy);
+    path.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+    path.closePath();
+  }
+
   /** Linux：企鹅（黑色身体 + 镂空腹部与眼白 + 橙色喙与脚） */
   private drawLinux(ctx: CanvasRenderingContext2D): void {
     const body = new Path2D();
     // 头
-    body.ellipse(12, 6.0, 3.8, 3.8, 0, 0, Math.PI * 2);
+    ServerPlatformIcon.addEllipse(body, 12, 6.0, 3.8, 3.8);
     // 身体：上窄下宽的蛋形
     body.moveTo(12, 8.4);
     body.bezierCurveTo(16.0, 8.4, 19.0, 12.0, 19.0, 16.4);
@@ -161,16 +172,16 @@ export struct ServerPlatformIcon {
     cutout.bezierCurveTo(9.8, 20.6, 8.2, 19.4, 8.2, 16.6);
     cutout.bezierCurveTo(8.2, 14.0, 9.6, 11.4, 12, 11.4);
     cutout.closePath();
-    cutout.ellipse(10.35, 5.9, 0.85, 1.5, 0, 0, Math.PI * 2);
-    cutout.ellipse(13.65, 5.9, 0.85, 1.5, 0, 0, Math.PI * 2);
+    ServerPlatformIcon.addEllipse(cutout, 10.35, 5.9, 0.85, 1.5);
+    ServerPlatformIcon.addEllipse(cutout, 13.65, 5.9, 0.85, 1.5);
     ctx.globalCompositeOperation = 'destination-out';
     ctx.fill(cutout);
     ctx.globalCompositeOperation = 'source-over';
 
     // 瞳孔
     const pupils = new Path2D();
-    pupils.ellipse(10.5, 6.0, 0.6, 0.6, 0, 0, Math.PI * 2);
-    pupils.ellipse(13.5, 6.0, 0.6, 0.6, 0, 0, Math.PI * 2);
+    ServerPlatformIcon.addEllipse(pupils, 10.5, 6.0, 0.6, 0.6);
+    ServerPlatformIcon.addEllipse(pupils, 13.5, 6.0, 0.6, 0.6);
     ctx.fill(pupils);
 
     // 喙与脚
@@ -179,8 +190,8 @@ export struct ServerPlatformIcon {
     accent.lineTo(13.1, 7.6);
     accent.lineTo(12.0, 9.2);
     accent.closePath();
-    accent.ellipse(8.1, 21.6, 2.3, 1.2, 0, 0, Math.PI * 2);
-    accent.ellipse(15.9, 21.6, 2.3, 1.2, 0, 0, Math.PI * 2);
+    ServerPlatformIcon.addEllipse(accent, 8.1, 21.6, 2.3, 1.2);
+    ServerPlatformIcon.addEllipse(accent, 15.9, 21.6, 2.3, 1.2);
     ctx.fillStyle = TUX_ORANGE;
     ctx.fill(accent);
   }

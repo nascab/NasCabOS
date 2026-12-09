@@ -2,9 +2,11 @@ import { L10n } from '../../../../core/localization/L10n';
 import { AppTheme } from '../../../../core/theme/AppTheme';
 import { ApiUrls } from '../../../../core/network/ApiUrls';
 import { AppImage } from '../../../../common/components/AppImage';
-import { TimelineController } from '../../controllers/TimelineController';
+import { NavUtil } from '../../../../common/NavUtil';
+import { AppRouter } from '../../../../router/AppRouter';
 import { TimelineYearItem } from '../../models/PhotoModels';
 import { PhotoTimelineApiService } from '../../service/PhotoTimelineApiService';
+import { PhotoTimelinePageParam } from './PhotoTimelinePage';
 
 /** 与照片主页悬浮模式栏（bottom 10 + height 45）对齐的网格底部留白，避免挡住年份卡片最后一行 */
 const YEAR_GRID_BOTTOM_PAD: number = 10 + 45 + 12;
@@ -12,14 +14,10 @@ const YEAR_GRID_BOTTOM_PAD: number = 10 + 45 + 12;
 /**
  * 照片年视图（对齐 Flutter AppPhotoTimelineYearPage）：
  * 拉取年份统计，双列网格展示封面卡片（年份 + 数量 + 底部黑色渐变遮罩），
- * 点击卡片将时间线切换到该年（ctrl.setYearFilter）并通过 onYearPicked 通知父组件退出年视图。
+ * 点击卡片进入该年的独立时间线页（对齐 Flutter AppPhotoTimelineYearDetailPage）。
  */
 @ComponentV2
 export struct PhotoTimelineYearView {
-  @Param ctrl: TimelineController = new TimelineController();
-  /** 点击年份卡片后的回调（父组件用于退出年视图） */
-  @Param onYearPicked: (year: number) => void = (_year: number): void => {
-  };
   @Local isLoading: boolean = true;
   @Local items: TimelineYearItem[] = [];
   @Local isRefreshing: boolean = false;
@@ -41,6 +39,15 @@ export struct PhotoTimelineYearView {
     } finally {
       this.isLoading = false;
     }
+  }
+
+  /** 进入该年的独立时间线页（对齐 Flutter Get.to(AppPhotoTimelineYearDetailPage)） */
+  private openYear(year: number): void {
+    const p = new PhotoTimelinePageParam();
+    p.title = L10n.t('photo_timeline_year_title', '@year年', L10n.paramsOf('year', `${year}`));
+    p.listType = 'timeline';
+    p.year = year;
+    NavUtil.push(AppRouter.PHOTO_TIMELINE, p);
   }
 
   build() {
@@ -69,8 +76,7 @@ export struct PhotoTimelineYearView {
               YearCard({
                 item: item,
                 onTap: (): void => {
-                  this.ctrl.setYearFilter(item.year);
-                  this.onYearPicked(item.year);
+                  this.openYear(item.year);
                 }
               })
             }

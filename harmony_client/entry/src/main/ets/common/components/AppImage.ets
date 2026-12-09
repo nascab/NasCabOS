@@ -5,7 +5,6 @@ import fs from '@ohos.file.fs';
 import { APIClient } from '../../core/network/APIClient';
 import { NetworkConfig } from '../../core/network/NetworkConfig';
 import { AppTheme } from '../../core/theme/AppTheme';
-import { L10n } from '../../core/localization/L10n';
 import { P2PService } from '../../p2p/P2PService';
 import { P2pChannelUtil } from '../../p2p/P2pProtocol';
 import { HeaderMap } from '../HeaderMap';
@@ -66,10 +65,9 @@ export class AppImageLoader {
 
   /**
    * tiny 缩略图退避重试配置（对齐 Flutter _kTiny404MaxRetries / _kTiny404InitialDelay）。
-   * 仅 tiny 接口的 404（文件不存在/海报缺失）与 202（服务端按需生成中）可重试：
-   * 500ms×2^n 共 5 次（约 15.5s），耗尽后按失败处理。
-   * 其余错误（5xx、网络断连、超时、鉴权等）一律立即失败，与 Flutter _isTinyPendingError 一致，
-   * 避免组件长时间停在 loading。
+   * 仅 tiny 接口的 202（服务端按需生成中）可重试：500ms×2^n 共 5 次（约 15.5s），耗尽后按失败处理。
+   * 404 表示文件/海报不存在，重试无意义，且在列表中会把请求量放大 6 倍、堵住并发槽，
+   * 因此与其它错误（5xx、网络断连、超时、鉴权）一样立即失败，避免组件长时间停在 loading。
    */
   static readonly TINY_MAX_RETRIES: number = 5;
   static readonly TINY_INITIAL_DELAY_MS: number = 500;
@@ -79,16 +77,29 @@ export class AppImageLoader {
     return url.includes('/api/file/tiny');
   }
 
-  /** tiny 失败分类（对齐 Flutter _isTinyPendingError）：1=404/202 可重试；0=终态立即失败 */
-  private static classifyTinyError(url: string, error: Object): number {
-    if (!AppImageLoader.isTinyUrl(url)) {
-      return 0;
-    }
+  /**
+   * 失败分类：
+   * 1 = tiny 的 202（服务端按需生成中），可退避重试；
+   * 2 = P2P 通道/信令断开或 502/503/504，可重连后重试（对齐 Flutter _loadBytesViaP2pWithRetry）；
+   * 0 = 终态，立即失败（含 404：文件不存在，重试无意义）。
+   */
+  private static classifyError(url: string, error: Object): number {
     const s = `${error}`;
-    if (s.includes('image_http_404') || s.includes('image_http_202')) {
+    if (url.startsWith(NetworkConfig.P2P_BASE_URL) && AppImageLoader.isRetryableP2pError(s)) {
+      return 2;
+    }
+    if (AppImageLoader.isTinyUrl(url) && s.includes('image_http_202')) {
       return 1;
     }
     return 0;
+  }
+
+  /** 可重试的 P2P 图片错误（对齐 Flutter _isReconnectableP2pError + _isRetryableP2pImageHttpError） */
+  private static isRetryableP2pError(message: string): boolean {
+    return message.includes('p2p_not_connected') || message.includes('p2p_disconnected') ||
+      message.includes('p2p_dc_closed') || message.includes('p2p_dc_error') || message.includes('p2p_dc_not_open') ||
+      message.includes('p2p_ws_error') || message.includes('p2p_ws_closed') || message.includes('p2p_closed') ||
+      message.includes('image_http_502') || message.includes('image_http_503') || message.includes('image_http_504');
   }
 
   /** 由 AppImage 组件注入应用缓存目录（getContext(this).cacheDir） */
@@ -314,14 +325,18 @@ export class AppImageLoader {
   }
 
   /**
-   * 带 tiny 退避重试的下载（对齐 Flutter _scheduleTiny404Retry）：
-   * - 仅 tiny 的 404/202 重试 5 次（500ms×2^n），耗尽后抛最后一次错误；
-   * - 其余错误（5xx/网络/超时/鉴权/非 tiny 的任何错误）立即失败，不做长轮询；
-   * - 每次尝试单独占用并发槽，退避休眠期间释放，避免重试饿死其他图片加载；
+   * 带退避重试的下载：
+   * - tiny 的 202（生成中）：重试 5 次（500ms×2^n），耗尽后抛最后一次错误；
+   * - 404 立即失败（文件不存在，重试无意义，且会放大列表请求量堵住并发槽）；
+   * - P2P 通道/信令断开、502/503/504：最多 3 次，重试前在并发槽外恢复连接
+   *   （对齐 Flutter _loadBytesViaP2pWithRetry；恢复连接不占用下载槽，避免拖死其他图片）；
+   * - 其余错误（网络/超时/鉴权/非 tiny 的 404 等）立即失败，不做长轮询；
+   * - 每次尝试单独占用并发槽，退避与重连等待期间释放，避免重试饿死其他图片加载；
    * - 组件销毁不取消（成功结果落盘预热缓存），仅 URL 切换/大图放弃时由 cancelLoad 中断。
    */
   private static async downloadWithRetry(url: string, req: InflightRequest): Promise<ArrayBuffer> {
     let attempt = 0;
+    let p2pAttempts = 0;
     while (true) {
       if (req.cancelled) {
         throw new Error('image_cancelled');
@@ -337,19 +352,40 @@ export class AppImageLoader {
         if (lastError.message === 'image_cancelled') {
           throw lastError;
         }
-        retryKind = AppImageLoader.classifyTinyError(url, e as Object);
+        retryKind = AppImageLoader.classifyError(url, e as Object);
       } finally {
         AppImageLoader.releaseJob();
       }
       if (buffer !== undefined) {
-        if (attempt > 0) {
-          hilog.info(THUMB_LOG_DOMAIN, THUMB_LOG_TAG, 'tiny ok after %{public}d attempts', attempt + 1);
+        if (attempt > 0 || p2pAttempts > 0) {
+          hilog.info(THUMB_LOG_DOMAIN, THUMB_LOG_TAG, 'image ok after %{public}d attempts', attempt + p2pAttempts + 1);
         }
         return buffer;
       }
       if (retryKind === 0) {
         hilog.warn(THUMB_LOG_DOMAIN, THUMB_LOG_TAG, 'image terminal error: %{public}s', lastError.message);
         throw lastError;
+      }
+      if (retryKind === 2) {
+        if (p2pAttempts >= 2) {
+          hilog.warn(THUMB_LOG_DOMAIN, THUMB_LOG_TAG, 'p2p give up after %{public}d attempts, last=%{public}s',
+            p2pAttempts + 1, lastError.message);
+          throw lastError;
+        }
+        const waitMs = p2pAttempts === 0 ? 250 : 800;
+        p2pAttempts++;
+        hilog.info(THUMB_LOG_DOMAIN, THUMB_LOG_TAG, 'p2p retry %{public}d err=%{public}s wait=%{public}dms',
+          p2pAttempts, lastError.message, waitMs);
+        await AppImageLoader.pause(waitMs, req);
+        if (req.cancelled) {
+          throw new Error('image_cancelled');
+        }
+        // 槽外恢复连接：失败也继续按原错误重试/抛出
+        try {
+          await P2PService.getInstance().ensureConnected(15000);
+        } catch (_e) {
+        }
+        continue;
       }
       if (attempt >= AppImageLoader.TINY_MAX_RETRIES) {
         hilog.warn(THUMB_LOG_DOMAIN, THUMB_LOG_TAG, 'tiny give up after %{public}d retries, last=%{public}s',
@@ -434,47 +470,10 @@ export class AppImageLoader {
   }
 
   /**
-   * P2P 图片下载（对齐 Flutter _loadBytesViaP2pWithRetry）：
-   * 仅可重连错误（通道/信令断开）与 502/503/504 最多重试 3 次，重试前尝试恢复连接；
-   * 404 等状态码错误不重试，直接抛给上层（tiny 404 由 downloadWithRetry 统一退避）。
+   * P2P 图片下载单次尝试：p2p.local 只是逻辑主机名，实际经 WebRTC 数据通道按路径取字节。
+   * 通道/信令断开与 502/503/504 的重试由 downloadWithRetry 在并发槽外统一处理。
    */
   private static async downloadViaP2p(url: string, req: InflightRequest): Promise<ArrayBuffer> {
-    let lastError: Error = new Error('image_p2p_failed');
-    for (let attempt = 0; attempt < 3; attempt++) {
-      if (attempt > 0) {
-        await AppImageLoader.pause(attempt === 1 ? 250 : 800, req);
-        if (req.cancelled) {
-          throw new Error('image_cancelled');
-        }
-        try {
-          await P2PService.getInstance().ensureConnected(15000);
-        } catch (_e) {
-          // 恢复失败继续按原错误重试/抛出
-        }
-      }
-      try {
-        return await AppImageLoader.downloadViaP2pOnce(url, req);
-      } catch (e) {
-        lastError = e instanceof Error ? e : new Error(`${e}`);
-        if (lastError.message === 'image_cancelled' || !AppImageLoader.isRetryableP2pError(lastError)) {
-          throw lastError;
-        }
-      }
-    }
-    throw lastError;
-  }
-
-  /** 可重试的 P2P 图片错误（对齐 Flutter _isReconnectableP2pError + _isRetryableP2pImageHttpError） */
-  private static isRetryableP2pError(e: Error): boolean {
-    const s = e.message;
-    return s.includes('p2p_not_connected') || s.includes('p2p_disconnected') ||
-      s.includes('p2p_dc_closed') || s.includes('p2p_dc_error') || s.includes('p2p_dc_not_open') ||
-      s.includes('p2p_ws_error') || s.includes('p2p_ws_closed') || s.includes('p2p_closed') ||
-      s.includes('image_http_502') || s.includes('image_http_503') || s.includes('image_http_504');
-  }
-
-  /** P2P 图片下载单次尝试：p2p.local 只是逻辑主机名，实际经 WebRTC 数据通道按路径取字节 */
-  private static async downloadViaP2pOnce(url: string, req: InflightRequest): Promise<ArrayBuffer> {
     let path = url.substring(NetworkConfig.P2P_BASE_URL.length);
     if (path.length === 0) {
       throw new Error('image_p2p_invalid_url');
@@ -601,7 +600,7 @@ export class AppImageLoader {
  * 统一图片组件（对齐 Flutter CustomExtendedImage）：
  * - 网络图：AppImageLoader 加载（Bearer header + 磁盘/内存缓存 + 去重）
  * - 本地图（file:// 或沙箱路径）：直接 Image 显示
- * - 加载中占位（灰块 + 可选转圈）、失败占位（点击重试）
+ * - 加载中占位（灰块 + 可选转圈）、失败/地址为空占位（灰色默认图，对齐 Flutter）
  * 尺寸由调用方约束；圆角由 imageRadius 处理。
  */
 @ComponentV2
@@ -670,7 +669,8 @@ export struct AppImage {
     if (target.length === 0 || this.isLocal(target)) {
       this.releaseHeld();
       this.pixelMap = undefined;
-      this.failed = false;
+      // 地址为空：对齐 Flutter（imageUrl 为空走 buildErrorPlaceholder），直接显示默认占位图而非 loading
+      this.failed = target.length === 0;
       return;
     }
     try {
@@ -717,21 +717,12 @@ export struct AppImage {
           .width('100%')
           .height('100%')
       } else if (this.failed) {
-        // 失败占位：点击重试
-        Column({ space: 6 }) {
-          SymbolGlyph($r('sys.symbol.arrow_clockwise'))
-            .fontSize(18)
-            .fontColor([AppTheme.withAlpha('#FFFFFF', 0.4)])
-          Text(L10n.t('tap_to_retry', '点击重试'))
-            .fontSize(11)
-            .fontColor(AppTheme.withAlpha('#FFFFFF', 0.4))
-        }
-        .justifyContent(FlexAlign.Center)
-        .width('100%')
-        .height('100%')
-        .onClick(() => {
-          void this.reload();
-        })
+        // 失败/地址为空占位：对齐 Flutter buildErrorPlaceholder（assets/icons/404.png），不提供点击重试
+        Image($r('app.media.image_404_placeholder'))
+          .objectFit(this.objectFit)
+          .draggable(false)
+          .width('100%')
+          .height('100%')
       } else {
         // 加载中占位：loadingTransparent 时留空，露出底层本地类型图标（tiny 生成可能等待数十秒）
         if (!this.loadingTransparent) {
