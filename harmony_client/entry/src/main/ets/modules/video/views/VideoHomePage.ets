@@ -28,6 +28,8 @@ export struct VideoHomePage {
   @Param onOpenSettings: () => void = (): void => {
   };
   @Local tick: number = 0;
+  /** 下拉刷新状态：必须由 true 回到 false，Refresh 才会收起顶部 loading */
+  @Local refreshing: boolean = false;
   private ctrl: VideoHomeController = new VideoHomeController(true);
   private deletedListener: (data: string) => void = (data: string): void => {
     const id = Number(data);
@@ -52,7 +54,7 @@ export struct VideoHomePage {
   build() {
     Stack() {
       Refresh({
-        refreshing: false
+        refreshing: this.refreshing
       }) {
         Scroll() {
           Column() {
@@ -145,10 +147,11 @@ export struct VideoHomePage {
         .height('100%')
         .align(Alignment.Top)
       }
-      .onStateChange((state: RefreshStatus) => {
-        if (state === RefreshStatus.Refresh) {
-          void this.ctrl.refreshAll(false);
-        }
+      .onRefreshing(() => {
+        this.refreshing = true;
+        this.ctrl.refreshAll(false).finally(() => {
+          this.refreshing = false;
+        });
       })
       .width('100%')
       .height('100%')

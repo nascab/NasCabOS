@@ -74,6 +74,8 @@ export struct VideoAlbumsHomePage {
   @Local collections: VideoCollectionItem[] = [];
   @Local listWidth: number = 0;
   @Local tick: number = 0;
+  /** 下拉刷新状态：必须由 true 回到 false，Refresh 才会收起顶部 loading */
+  @Local refreshing: boolean = false;
 
   aboutToAppear(): void {
     void this.load();
@@ -115,7 +117,7 @@ export struct VideoAlbumsHomePage {
 
   build() {
     Stack() {
-      Refresh({ refreshing: false }) {
+      Refresh({ refreshing: this.refreshing }) {
         Scroll() {
           Column() {
             this.SectionTitle(L10n.t('video_custom_album_title', '自建相册'), (): void => {
@@ -214,10 +216,11 @@ export struct VideoAlbumsHomePage {
           // 触发宽度测量（onAreaChange 兜底）
         })
       }
-      .onStateChange((state: RefreshStatus) => {
-        if (state === RefreshStatus.Refresh) {
-          void this.load();
-        }
+      .onRefreshing(() => {
+        this.refreshing = true;
+        this.load().finally(() => {
+          this.refreshing = false;
+        });
       })
       .width('100%')
       .height('100%')

@@ -377,6 +377,33 @@ export class P2PService implements P2pRequestSender {
     LocalPlaybackProxy.getInstance().stop();
   }
 
+  /**
+   * 确保 P2P 已连接（对齐 Flutter ensureP2pConnected）：
+   * 已连接直接返回；否则按当前配对码重建（复用进行中的建连，超时放弃）。
+   * 供图片加载等传输层在通道断开后恢复连接使用。
+   */
+  async ensureConnected(timeoutMs: number = 15000): Promise<void> {
+    if (this.isConnected) {
+      return;
+    }
+    const code = this.pairCode.trim();
+    if (code.length === 0) {
+      throw P2PError.notConnected();
+    }
+    const work = this.connectByPairCode(code);
+    // 超时放弃后底层建连仍会继续，挂 catch 防止其失败成为未处理拒绝
+    work.catch(() => {
+    });
+    await Promise.race<void>([
+      work,
+      new Promise<void>((_resolve: () => void, reject: (e: Error) => void) => {
+        setTimeout(() => {
+          reject(new Error('p2p_ensure_timeout'));
+        }, timeoutMs);
+      })
+    ]);
+  }
+
   /** 现有连接是否可复用于该配对码（对齐 Flutter _isP2pReusableFor） */
   isReusableFor(code: string): boolean {
     const trimmed = code.trim();
