@@ -155,7 +155,9 @@ export struct PhotoTimelineSidebar {
     .gesture(PanGesture({ fingers: 1, direction: PanDirection.Vertical, distance: 3 })
       .onActionStart((e: GestureEvent) => {
         // 以手指实际位置为基准（旧实现用 effectiveTop()+20，起点就偏 20vp，导致选错日期）
-        const localY = e.fingerList.length > 0 ? e.fingerList[0].localY : 20;
+        // fingerList 可能长度非 0 但首元素为 undefined（手指已抬起），必须判元素本身
+        const finger = e.fingerList.length > 0 ? e.fingerList[0] : undefined;
+        const localY = finger !== undefined ? finger.localY : 20;
         this.dragRefY = this.handleTop() + localY - e.offsetY;
         this.setCursorTop(this.dragRefY + e.offsetY);
       })

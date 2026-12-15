@@ -213,8 +213,10 @@ export struct ZoomableImage {
     const target = this.clampScale(this.baseScale * this.doubleTapScale);
     const w = this.containerW > 0 ? this.containerW : 360;
     const h = this.containerH > 0 ? this.containerH : 640;
-    const tapX = e.fingerList.length > 0 ? e.fingerList[0].localX : w / 2;
-    const tapY = e.fingerList.length > 0 ? e.fingerList[0].localY : h / 2;
+    // fingerList 可能为空数组，也可能长度非 0 但首元素为 undefined（手指已抬起），必须判元素本身
+    const finger = e.fingerList.length > 0 ? e.fingerList[0] : undefined;
+    const tapX = finger !== undefined ? finger.localX : w / 2;
+    const tapY = finger !== undefined ? finger.localY : h / 2;
     // 点击点在未缩放图像坐标系中的位置；缩放前后保持该点屏幕位置不变
     const px = (tapX - w / 2 - this.offsetX) / this.currentScale;
     const py = (tapY - h / 2 - this.offsetY) / this.currentScale;
@@ -298,9 +300,9 @@ export struct ZoomableImage {
           }),
         TapGesture({ count: 1 })
           .onAction((e: GestureEvent): void => {
-            const x = e.fingerList.length > 0 ? e.fingerList[0].localX : 0;
-            const y = e.fingerList.length > 0 ? e.fingerList[0].localY : 0;
-            this.onSingleTap(x, y);
+            const finger = e.fingerList.length > 0 ? e.fingerList[0] : undefined;
+            this.onSingleTap(finger !== undefined ? finger.localX : 0,
+              finger !== undefined ? finger.localY : 0);
           })
       )
     ))

@@ -154,12 +154,14 @@ export struct VideoPlayerPage {
 
   // ================================ 手势 ================================
 
-  /** 手势事件的全局 Y 坐标（fingerList 为空返回 -1） */
+  /** 手势事件的全局 Y 坐标（fingerList 为空或首元素缺失返回 -1） */
   private static globalYOf(e: GestureEvent | undefined): number {
     if (e === undefined || e.fingerList.length === 0) {
       return -1;
     }
-    return e.fingerList[0].globalY;
+    // fingerList 可能长度非 0 但首元素为 undefined（手指已抬起），必须判元素本身
+    const finger = e.fingerList[0];
+    return finger !== undefined ? finger.globalY : -1;
   }
 
   private onScrubStart(e: GestureEvent): void {
