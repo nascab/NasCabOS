@@ -59,7 +59,11 @@ class AlbumScanTarget {
   }
 }
 
-/** requestMovingPhoto 的 MediaAssetDataHandler：把 onDataPrepared 包装为 Promise */
+/**
+ * requestMovingPhoto 的 MediaAssetDataHandler：把 onDataPrepared 包装为 Promise。
+ * 系统回调会以「脱离接收者」的方式调用 onDataPrepared（this 为 undefined），
+ * 因此回调必须用箭头函数属性锁定 this，不能写成普通方法。
+ */
 class MovingPhotoDataHandler implements photoAccessHelper.MediaAssetDataHandler<photoAccessHelper.MovingPhoto> {
   private resolver: ((data: photoAccessHelper.MovingPhoto) => void) | undefined = undefined;
   private rejecter: ((err: Error) => void) | undefined = undefined;
@@ -72,17 +76,17 @@ class MovingPhotoDataHandler implements photoAccessHelper.MediaAssetDataHandler<
     });
   }
 
-  onDataPrepared(data: photoAccessHelper.MovingPhoto, _map?: Map<string, string>): void {
+  onDataPrepared = (data: photoAccessHelper.MovingPhoto, _map?: Map<string, string>): void => {
     if (this.resolver) {
       this.resolver(data);
     }
-  }
+  };
 
-  fail(err: Error): void {
+  fail = (err: Error): void => {
     if (this.rejecter) {
       this.rejecter(err);
     }
-  }
+  };
 }
 
 /**
