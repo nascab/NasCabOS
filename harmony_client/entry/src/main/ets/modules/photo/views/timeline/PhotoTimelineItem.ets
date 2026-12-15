@@ -76,10 +76,10 @@ export struct PhotoTimelineItem {
               .fontColor('#FFFFFF')
           }
         } else if (this.item.isLvp === 1) {
+          // 不加阴影：SymbolGlyph 的 shadow 是组件级阴影，纯黑 + radius 3 会在 14vp 图标外糊出一圈黑晕
           SymbolGlyph($r('sys.symbol.livephoto'))
             .fontSize(14)
             .fontColor(['#FFFFFF'])
-            .shadow({ radius: 3, offsetX: 0, offsetY: 1, color: '#000000' })
         }
         if (this.item.rawShowExt.length > 0) {
           Text(this.item.rawShowExt)
