@@ -7,11 +7,11 @@
         "material": {
           "certpath": "/Users/zcz/.ohos/config/default_harmony_client_wrVh-UoBcx_V0fIJa7A0w3qSryG2NUfJQFFvbk3sr5Y=.cer",
           "keyAlias": "debugKey",
-          "keyPassword": "0000001B64797E831F20A6188E73136D3366ED4DA78DE0D3B5B5D45D0A3C7D2483E23E7CC9864DDD585F36",
+          "keyPassword": "0000001B33FD97BD3D3FC06FD64EA399B529B70F835B62775518968921CC059C9EE723A641D123D236F062",
           "profile": "/Users/zcz/.ohos/config/default_harmony_client_wrVh-UoBcx_V0fIJa7A0w3qSryG2NUfJQFFvbk3sr5Y=.p7b",
           "signAlg": "SHA256withECDSA",
           "storeFile": "/Users/zcz/.ohos/config/default_harmony_client_wrVh-UoBcx_V0fIJa7A0w3qSryG2NUfJQFFvbk3sr5Y=.p12",
-          "storePassword": "0000001B065F3FFEAA912119F0B79BD8711423A364D45535873EF82E3FBF937672A91295FC7E22864D3349"
+          "storePassword": "0000001B41BAE74588BB3530677CB639F3F4D98920ADA7C8F612E2115C8CB1F0FFDEAAD222A37F05F61CDA"
         }
       },
       {
@@ -20,11 +20,11 @@
         "material": {
           "certpath": "/Users/zcz/Library/CloudStorage/OneDrive-Personal/NasCab/鸿蒙-nascabos资料/nascabos-new.cer",
           "keyAlias": "nascabos",
-          "keyPassword": "0000001BF8A1B8FB0CE3B2BDCAD0F42C27EF574A5FBE6AEF47A4F039EDFB561ECB2324EEA32799731428BB",
+          "keyPassword": "0000001B30866BFD0D2BAB8E1EF77D7D5166E5384A9F005024BCD58C017456320148657D2F2CE49DFFCDF9",
           "profile": "/Users/zcz/Library/CloudStorage/OneDrive-Personal/NasCab/鸿蒙-nascabos资料/nascabosRelease.p7b",
           "signAlg": "SHA256withECDSA",
           "storeFile": "/Users/zcz/Library/CloudStorage/OneDrive-Personal/NasCab/鸿蒙-nascabos资料/publish-key.p12",
-          "storePassword": "0000001B5EC8513D26F4697BC5F8029B11ED47A69E3243FA6CB9FB627C66C6DB17A5099A35A4AD4C21A8E8"
+          "storePassword": "0000001B2FF70B59E37122AFDD87F9DC4BF2566A4D9A75FC5E21856D0899D608B07CD9ECAC1D54F8572FD0"
         }
       }
     ],
