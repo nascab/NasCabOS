@@ -14,7 +14,7 @@
   </p>
 
   <p>
-    <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="GPLv3 License" /></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/License-MITNC-blue.svg" alt="MITNC License" /></a>
     <img src="https://img.shields.io/badge/100%25-Open%20Source-2ea44f.svg" alt="100% Open Source" />
     <img src="https://img.shields.io/badge/Server-Windows%20%7C%20macOS%20%7C%20Docker%20%7C%20Node.js-555555.svg" alt="Server platforms" />
     <img src="https://img.shields.io/badge/Client-Windows%20%7C%20macOS%20%7C%20Android%20%7C%20iOS%20%7C%20TV%20%7C%20Web-555555.svg" alt="Client platforms" />
@@ -185,4 +185,4 @@ Business cooperation / Contact us: ypptec@126.com / ypptec@gmail.com
 
 ## License
 
-Released under the [GNU General Public License v3.0](LICENSE).
+Released under the [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE).

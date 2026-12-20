@@ -25,7 +25,7 @@
   "keywords": [
     "nascabos"
   ],
-  "license": "GPL-3.0",
+  "license": "LicenseRef-MITNC-1.0",
   "build": {
     "appId": "com.nascabos.server",
     "productName": "NasCabOSServer",
