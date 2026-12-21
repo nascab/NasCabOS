@@ -166,6 +166,24 @@ class TvVideoPlayerActivity : AppCompatActivity() {
     private var seekHeldKeyCode: Int = 0
     private var seekAdjustTargetSeconds: Int? = null
 
+    /** 原画模式最近一次 seek/重建播放的时间，用于避免在硬解尚未初始化完成时再次停止/重建 */
+    private var lastOriginalSeekUptimeMs: Long = 0L
+    /** 冷却或加载期间被推迟的原画 seek 目标，新目标覆盖旧目标 */
+    private var pendingDeferredSeekSeconds: Int? = null
+    private val deferredSeekRunnable =
+        object : Runnable {
+            override fun run() {
+                val target = pendingDeferredSeekSeconds ?: return
+                if (!canStartOriginalSeek()) {
+                    mainHandler.postDelayed(this, ORIGINAL_SEEK_DEFERRED_POLL_MS)
+                    return
+                }
+                pendingDeferredSeekSeconds = null
+                android.util.Log.d("TvVideoPlayer", "deferred original seek executing: target=$target")
+                seekToSeconds(target)
+            }
+        }
+
     /** 转码快进时延迟执行 stop+换源，避免 VLC AudioTrack 原生线程未 Detach 导致进程崩溃 */
     private var pendingDelayedStopAndPlay: Runnable? = null
     /** 上次转码重启完成时间，用于冷却期内不再立即触发重启 */
@@ -187,6 +205,24 @@ class TvVideoPlayerActivity : AppCompatActivity() {
     private var vlcSurfacesReady: Boolean = false
     /** 每次 VLC 开播自增，用于作废「等待 Surface 就绪」的旧任务 */
     private var vlcPlayGeneration: Int = 0
+    /** VLC 当前是否已装载过媒体（用于判断停止后是否需要延迟再开播） */
+    private var vlcSessionStarted: Boolean = false
+    /** VLC 下一次允许装载新媒体并开播的时间；所有重启请求都要等到这个时间，避免连续 stop/play */
+    private var vlcRestartAllowedUptimeMs: Long = 0L
+    /** 播放准备请求序号：每次 prepareAndPlay 自增，请求返回后若序号已变说明已被更新的请求取代 */
+    private var prepareRequestGeneration: Int = 0
+    /** 播放请求序号：每次 playCurrent 自增，挂起恢复后若序号已变则放弃本次播放 */
+    private var playRequestGeneration: Int = 0
+    /** VLC 的播放意图（VLC 没有 playWhenReady）：延迟开播或重建时据此决定是否自动 play */
+    private var vlcPlayWhenReady: Boolean = true
+    /** VLC 是否有尚未执行的延迟开播任务 */
+    private var vlcPendingOpen: Boolean = false
+    /** 系统解码当前是否已装载过媒体（用于判断停止后是否需要延迟再装载） */
+    private var systemSessionStarted: Boolean = false
+    /** 系统解码下一次允许装载新媒体的时间；stop 后需等硬解释放完成再 prepare */
+    private var systemRestartAllowedUptimeMs: Long = 0L
+    /** 系统解码尚未执行的延迟装载任务 */
+    private var pendingSystemOpenRunnable: Runnable? = null
     /** VLC 字幕轨选择重试任务（内嵌/外挂共用） */
     private val vlcSpuRetryRunnables = mutableListOf<Runnable>()
 
@@ -309,11 +345,14 @@ class TvVideoPlayerActivity : AppCompatActivity() {
     override fun onStop() {
         runCatching { pausePlayback() }
         if (isFinishing) {
+            isClosingPlayer = true
+            cancelPendingSeekAdjust()
             runCatching { stopTranscodingIfNeeded() }
-            runCatching { stopPlayback() }
             runCatching { releasePlayer() }
         } else {
             // 观看过程中按首页键等切到后台时直接退出并销毁播放器，避免返回时黑屏
+            isClosingPlayer = true
+            cancelPendingSeekAdjust()
             finish()
         }
         super.onStop()
@@ -467,8 +506,7 @@ class TvVideoPlayerActivity : AppCompatActivity() {
             "TvVideoPlayer",
             "rebuild player backend: needsVlc=$needsVlc vlcReady=$vlcReady systemReady=$systemReady",
         )
-        runCatching { stopPlayback() }
-        releasePlayer()
+        runCatching { releasePlayer() }
         initPlayer()
     }
 
@@ -480,6 +518,7 @@ class TvVideoPlayerActivity : AppCompatActivity() {
 
     private fun pausePlayback() {
         if (isUsingVlcBackend()) {
+            vlcPlayWhenReady = false
             vlcPlayer?.pause()
         } else {
             player?.pause()
@@ -488,17 +527,14 @@ class TvVideoPlayerActivity : AppCompatActivity() {
 
     private fun resumePlayback() {
         if (isUsingVlcBackend()) {
-            vlcPlayer?.play()
+            vlcPlayWhenReady = true
+            // 处于“停止后等待换源”期间不能直接 play()，否则会重新播放旧媒体并绕过重启间隔；
+            // 只更新播放意图，由待执行的开播任务按间隔自动开播。
+            if (!vlcPendingOpen) {
+                vlcPlayer?.play()
+            }
         } else {
             player?.play()
-        }
-    }
-
-    private fun stopPlayback() {
-        if (isUsingVlcBackend()) {
-            vlcPlayer?.stop()
-        } else {
-            player?.stop()
         }
     }
 
@@ -594,8 +630,8 @@ class TvVideoPlayerActivity : AppCompatActivity() {
             arrayListOf(
                 "--no-drop-late-frames",
                 "--no-skip-frames",
-                "--network-caching=600",
-                "--file-caching=600",
+                "--network-caching=1000",
+                "--file-caching=1000",
                 "--codec=all",
                 "--avcodec-fast",
                 "--audio-time-stretch",
@@ -712,11 +748,27 @@ class TvVideoPlayerActivity : AppCompatActivity() {
     private fun releasePlayer() {
         pendingDelayedStopAndPlay?.let { mainHandler.removeCallbacks(it) }
         pendingDelayedStopAndPlay = null
+        mainHandler.removeCallbacks(restartTranscodeRunnable)
+        mainHandler.removeCallbacks(restartOriginalRemuxRunnable)
+        pendingSystemOpenRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingSystemOpenRunnable = null
+        clearDeferredSeek()
         clearSeekRecovery()
         cancelVlcLoadingWatchdog()
         cancelVlcSpuRetries()
         vlcPlayGeneration++
+        vlcSessionStarted = false
+        vlcRestartAllowedUptimeMs = 0L
+        vlcPendingOpen = false
+        vlcPlayWhenReady = true
         vlcSurfacesReady = false
+        systemSessionStarted = false
+        systemRestartAllowedUptimeMs = 0L
+        android.util.Log.d(
+            "TvVideoPlayer",
+            "releasePlayer: vlcGen=$vlcPlayGeneration prepareGen=$prepareRequestGeneration " +
+                "playGen=$playRequestGeneration closing=$isClosingPlayer",
+        )
         val exo = player
         player = null
         trackSelector = null
@@ -729,8 +781,9 @@ class TvVideoPlayerActivity : AppCompatActivity() {
         val vlc = vlcPlayer
         vlcPlayer = null
         runCatching { vlc?.setEventListener(null) }
-        runCatching { vlc?.detachViews() }
+        // 先 stop 再 detachViews：解码器还活着时不能先拆掉画面输出，否则硬解可能卡死
         runCatching { vlc?.stop() }
+        runCatching { vlc?.detachViews() }
         runCatching { vlc?.release() }
         val lv = libVlc
         libVlc = null
@@ -746,10 +799,20 @@ class TvVideoPlayerActivity : AppCompatActivity() {
         showResumeDialog: Boolean,
     ) {
         val item = playlist.getOrNull(currentIndex) ?: return
+        val request = ++prepareRequestGeneration
+        // 立即作废进行中的旧播放请求，避免其在等待 getInfo 期间完成 token 刷新后启动旧视频
+        playRequestGeneration++
+        android.util.Log.d(
+            "TvVideoPlayer",
+            "prepareAndPlay: prepareGen=$request playGen=$playRequestGeneration index=$currentIndex " +
+                "keepPosition=$keepPositionSeconds",
+        )
         val filePath = item.path
         loading.visibility = View.VISIBLE
         val info =
             runCatching { TvVideoPlayerApiService.getInfo(filePath, ignoreFindSub = ignoreFindSub) }.getOrNull()
+        // getInfo 期间可能已退出播放器或发起了新的播放准备（runCatching 会吞掉协程取消异常，这里必须显式检查）
+        if (isClosingPlayer || isFinishing || request != prepareRequestGeneration) return
         sourceDurationSeconds = info?.durationSeconds
         isDolbyVisionSource = info?.isDolbyVision == true
         android.util.Log.d(
@@ -814,19 +877,54 @@ class TvVideoPlayerActivity : AppCompatActivity() {
     }
 
     private suspend fun playCurrent(startSeconds: Int) {
+        // 正在退出或重建播放器时不再发起新的播放
+        if (isClosingPlayer || isFinishing) {
+            android.util.Log.d("TvVideoPlayer", "playCurrent skipped: closing=$isClosingPlayer finishing=$isFinishing")
+            return
+        }
+        val request = ++playRequestGeneration
         pendingDelayedStopAndPlay?.let { mainHandler.removeCallbacks(it) }
         pendingDelayedStopAndPlay = null
+        pendingSystemOpenRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingSystemOpenRunnable = null
+        android.util.Log.d(
+            "TvVideoPlayer",
+            "playCurrent: playGen=$request startSeconds=$startSeconds quality=$currentQuality " +
+                "decoder=$decoderPreference",
+        )
 
         val item = playlist.getOrNull(currentIndex) ?: return
         updateHeader()
         val path = item.path
         val internalPath = item.internalPath
         applyPlaybackStrategy(path, internalPath)
+        // 必须在 applyPlaybackStrategy 之后设置：它可能重建播放器（releasePlayer 会重置该标记），
+        // 也可能按片源自动切换后端；之后 VLC 还要等 Surface / 重启间隔才真正开播
+        if (isUsingVlcBackend()) {
+            vlcPendingOpen = true
+        }
+        clearDeferredSeek()
+        if (currentQuality == QUALITY_ORIGINAL) {
+            lastOriginalSeekUptimeMs = SystemClock.uptimeMillis()
+        }
         val forceTranscode = shouldForceTranscodeForSource(path, internalPath)
         // 播放前确保 accessToken 有效：必要时先走一次续期，避免 URL/请求头里带过期 token。
         // 刷新失败不阻断播放，后续 401 由数据源再续期重试一次。
         if (!ApiController.ensureAccessTokenValid()) {
             android.util.Log.w("TvVideoPlayer", "accessToken not ready before playback, rely on 401 retry")
+        }
+        // token 刷新可能挂起较久，期间播放器可能已被释放，或用户已切到别的视频/画质
+        if (request != playRequestGeneration || isClosingPlayer || isFinishing ||
+            (isUsingVlcBackend() && vlcPlayer == null) ||
+            (!isUsingVlcBackend() && player == null)
+        ) {
+            android.util.Log.d(
+                "TvVideoPlayer",
+                "playCurrent aborted after token refresh: playGen=$request current=$playRequestGeneration " +
+                    "closing=$isClosingPlayer finishing=$isFinishing " +
+                    "vlcPlayer=${vlcPlayer != null} exoPlayer=${player != null}",
+            )
+            return
         }
         android.util.Log.d(
             "TvVideoPlayer",
@@ -887,7 +985,6 @@ class TvVideoPlayerActivity : AppCompatActivity() {
 
     private suspend fun rebuildPlayerForDecoderPreference(resumeSeconds: Int) {
         loading.post { loading.visibility = View.VISIBLE }
-        runCatching { stopPlayback() }
         releasePlayer()
         playCurrent(startSeconds = resumeSeconds)
     }
@@ -899,8 +996,43 @@ class TvVideoPlayerActivity : AppCompatActivity() {
         startSeconds: Int,
     ) {
         val mp = player ?: return
-        runCatching { mp.stop() }
-        runCatching { mp.clearMediaItems() }
+        val generation = playRequestGeneration
+        if (systemSessionStarted) {
+            systemSessionStarted = false
+            runCatching { mp.stop() }
+            runCatching { mp.clearMediaItems() }
+            // 与 VLC 同样的间隔保护：stop 会释放硬解会话，不能紧接着又 prepare 新会话
+            systemRestartAllowedUptimeMs = SystemClock.uptimeMillis() + SYSTEM_RESTART_GAP_MS
+        }
+        val waitMs = systemRestartAllowedUptimeMs - SystemClock.uptimeMillis()
+        if (waitMs > 0L) {
+            loading.visibility = View.VISIBLE
+            pendingSystemOpenRunnable?.let { mainHandler.removeCallbacks(it) }
+            val runnable =
+                Runnable {
+                    pendingSystemOpenRunnable = null
+                    if (generation != playRequestGeneration || isClosingPlayer || isFinishing) return@Runnable
+                    if (player !== mp) return@Runnable
+                    openSystemMedia(mp, proxied, path, internalPath, startSeconds)
+                }
+            pendingSystemOpenRunnable = runnable
+            mainHandler.postDelayed(runnable, waitMs)
+            android.util.Log.d(
+                "TvVideoPlayer",
+                "system playback deferred after stop: playGen=$generation waitMs=$waitMs",
+            )
+            return
+        }
+        openSystemMedia(mp, proxied, path, internalPath, startSeconds)
+    }
+
+    private fun openSystemMedia(
+        mp: ExoPlayer,
+        proxied: String,
+        path: String,
+        internalPath: String,
+        startSeconds: Int,
+    ) {
         val mediaItemBuilder =
             MediaItem.Builder()
                 .setUri(Uri.parse(proxied))
@@ -922,6 +1054,7 @@ class TvVideoPlayerActivity : AppCompatActivity() {
             }
         mp.setMediaItem(mediaItem, mediaStartPositionMs)
         mp.prepare()
+        systemSessionStarted = true
         if (useClientSubtitleOverlay()) {
             // 覆盖层渲染时关闭 Exo 原生文本轨，避免内嵌字幕自动选轨导致重复/串字幕
             disableExoTextTracks()
@@ -969,13 +1102,74 @@ class TvVideoPlayerActivity : AppCompatActivity() {
         generation: Int,
     ) {
         if (generation != vlcPlayGeneration) return
-        val lv = libVlc ?: return
         val mp = vlcPlayer ?: return
-        runCatching { mp.stop() }
+        if (vlcSessionStarted) {
+            vlcSessionStarted = false
+            runCatching { mp.stop() }
+            vlcRestartAllowedUptimeMs = SystemClock.uptimeMillis() + VLC_RESTART_GAP_MS
+        }
+        // 以截止时间而不是“是否已 stop”判断等待：等待期间再来的重启请求同样要遵守间隔
+        val waitMs = vlcRestartAllowedUptimeMs - SystemClock.uptimeMillis()
+        if (waitMs > 0L) {
+            // 刚停止过一次播放时延迟再开播，给 native 解码/音频线程收尾时间，
+            // 避免在硬解尚未释放完成时又创建新的解码会话。
+            loading.visibility = View.VISIBLE
+            mainHandler.postDelayed(
+                {
+                    if (generation == vlcPlayGeneration) {
+                        openVlcMedia(proxied, path, internalPath, startSeconds, generation)
+                    }
+                },
+                waitMs,
+            )
+            android.util.Log.d(
+                "TvVideoPlayer",
+                "vlc playback deferred after stop: vlcGen=$generation waitMs=$waitMs",
+            )
+            return
+        }
+        openVlcMedia(proxied, path, internalPath, startSeconds, generation)
+    }
+
+    private fun openVlcMedia(
+        proxied: String,
+        path: String,
+        internalPath: String,
+        startSeconds: Int,
+        generation: Int,
+    ) {
+        // 退出流程中不再新建硬解会话：延迟开播任务可能刚好在退出期间到期
+        if (isClosingPlayer || isFinishing) {
+            vlcPendingOpen = false
+            android.util.Log.d(
+                "TvVideoPlayer",
+                "openVlcMedia skipped: closing=$isClosingPlayer finishing=$isFinishing vlcGen=$generation",
+            )
+            return
+        }
+        if (generation != vlcPlayGeneration) {
+            // 已有更新的开播请求接管 vlcPendingOpen，这里不能清
+            android.util.Log.d(
+                "TvVideoPlayer",
+                "openVlcMedia skipped: stale vlcGen=$generation current=$vlcPlayGeneration",
+            )
+            return
+        }
+        val lv = libVlc
+        val mp = vlcPlayer
+        if (lv == null || mp == null) {
+            vlcPendingOpen = false
+            android.util.Log.d(
+                "TvVideoPlayer",
+                "openVlcMedia skipped: player released libVlc=${lv != null} vlcPlayer=${mp != null} vlcGen=$generation",
+            )
+            return
+        }
+        vlcPendingOpen = false
         currentPlaybackMimeType = playbackContainerMimeType(path, internalPath)
         val media = Media(lv, Uri.parse(proxied))
-        media.addOption(":network-caching=600")
-        media.addOption(":file-caching=600")
+        media.addOption(":network-caching=1000")
+        media.addOption(":file-caching=1000")
         media.addOption(":http-reconnect")
         // 中文字幕文件多为 GBK/GB18030 且无 BOM；VLC 探测不到 UTF-8 时默认回退 CP1252 会乱码。
         // 必须作为 Media 输入选项（冒号前缀）而非 LibVLC 启动参数：子模块选项放启动参数在部分 VLC 构建上
@@ -1001,6 +1195,7 @@ class TvVideoPlayerActivity : AppCompatActivity() {
             lastExternalSubtitleUrl = null
         }
         mp.media = media
+        vlcSessionStarted = true
         media.release()
         disableVlcNativeSubtitleForClientOverlay()
         applyPlaybackSpeed()
@@ -1010,7 +1205,15 @@ class TvVideoPlayerActivity : AppCompatActivity() {
             } else {
                 null
             }
-        mp.play()
+        // 用户在等待期间暂停（如打开了退出确认框）时只装载媒体，不自动开播，待 resumePlayback() 再播
+        android.util.Log.d(
+            "TvVideoPlayer",
+            "openVlcMedia: vlcGen=$generation playWhenReady=$vlcPlayWhenReady startSeconds=$startSeconds " +
+                "quality=$currentQuality",
+        )
+        if (vlcPlayWhenReady) {
+            mp.play()
+        }
         pendingVlcSeekMs?.let { seekMs ->
             runCatching { mp.time = seekMs }
         }
@@ -1186,6 +1389,12 @@ class TvVideoPlayerActivity : AppCompatActivity() {
         runCatching { vlcPlayer?.spuTrack = -1 }
     }
 
+    /** 延迟重试前确认：自错误发生以来没有新的播放/准备请求，且播放器未在退出 */
+    private fun isRetryStillValid(prepareGen: Int, playGen: Int): Boolean {
+        if (isClosingPlayer || isFinishing) return false
+        return prepareGen == prepareRequestGeneration && playGen == playRequestGeneration
+    }
+
     private fun onVlcEvent(event: MediaPlayer.Event) {
         when (event.type) {
             MediaPlayer.Event.Playing -> {
@@ -1232,11 +1441,15 @@ class TvVideoPlayerActivity : AppCompatActivity() {
             }
             MediaPlayer.Event.EncounteredError -> {
                 cancelVlcLoadingWatchdog()
+                val prepareGen = prepareRequestGeneration
+                val playGen = playRequestGeneration
                 lifecycleScope.launch {
                     if (playRetryCount < 3) {
                         playRetryCount++
                         loading.post { loading.visibility = View.VISIBLE }
                         delay(1_500)
+                        // 延迟期间可能已切到别的视频，此时不能用旧进度重新播放
+                        if (!isRetryStillValid(prepareGen, playGen)) return@launch
                         prepareAndPlay(keepPositionSeconds = lastKnownPositionSeconds, showResumeDialog = false)
                     } else {
                         loading.post { loading.visibility = View.GONE }
@@ -1357,6 +1570,11 @@ class TvVideoPlayerActivity : AppCompatActivity() {
                     val stillSeeking = pendingSeekRecoverySeconds != null
                     val buffering = mp.playbackState == Player.STATE_BUFFERING
                     if (!stillSeeking || !buffering) return
+                    // 用户已暂停（或系统因焦点丢失暂停）时不再自动恢复播放
+                    if (!mp.playWhenReady) {
+                        clearSeekRecovery()
+                        return
+                    }
                     if (seekRecoveryAttemptCount >= MAX_SEEK_RECOVERY_ATTEMPTS) return
                     seekRecoveryAttemptCount++
                     val duration = currentDurationSeconds() ?: 0
@@ -1396,6 +1614,10 @@ class TvVideoPlayerActivity : AppCompatActivity() {
                 val mp = player ?: return@Runnable
                 if (isUsingVlcBackend() || !isDirectOriginalFilePlayback()) return@Runnable
                 if (mp.playbackState == Player.STATE_ENDED) return@Runnable
+                if (!mp.playWhenReady) {
+                    clearSeekRecovery()
+                    return@Runnable
+                }
                 val currentSeconds = (mp.currentPosition / 1000L).toInt().coerceAtLeast(0)
                 val nearTarget = kotlin.math.abs(currentSeconds - targetSeconds) <= 3
                 if (nearTarget && !mp.isPlaying) {
@@ -1437,6 +1659,9 @@ class TvVideoPlayerActivity : AppCompatActivity() {
 
     private fun togglePlay() {
         if (isPlaybackPlaying()) {
+            // 用户主动暂停后，之前被推迟的快进不再执行
+            clearDeferredSeek()
+            clearSeekRecovery()
             pausePlayback()
         } else {
             resumePlayback()
@@ -1465,6 +1690,10 @@ class TvVideoPlayerActivity : AppCompatActivity() {
     }
 
     private fun seekToSeconds(seconds: Int) {
+        // 用户主动快进即表达播放意图（即使之前处于暂停），转码重启与原画重建后都会自动开播
+        if (isUsingVlcBackend()) {
+            vlcPlayWhenReady = true
+        }
         if (currentQuality != QUALITY_ORIGINAL) {
             clearSeekRecovery()
             pendingTranscodeSeekSeconds = seconds
@@ -1473,6 +1702,23 @@ class TvVideoPlayerActivity : AppCompatActivity() {
             scheduleAutoHide()
             return
         }
+        if (!canStartOriginalSeek()) {
+            // 距离上次 seek/重建太近，或上一次还在加载：先记住目标，冷却/加载结束后再执行
+            pendingDeferredSeekSeconds = seconds
+            mainHandler.removeCallbacks(deferredSeekRunnable)
+            mainHandler.postDelayed(deferredSeekRunnable, ORIGINAL_SEEK_DEFERRED_POLL_MS)
+            android.util.Log.d(
+                "TvVideoPlayer",
+                "original seek deferred: target=$seconds sinceLastMs=" +
+                    "${SystemClock.uptimeMillis() - lastOriginalSeekUptimeMs} loading=${loading.visibility == View.VISIBLE}",
+            )
+            updateSeekBar()
+            scheduleAutoHide()
+            return
+        }
+        // 本次直接执行，之前被推迟的旧目标作废，避免其稍后把进度拉回
+        clearDeferredSeek()
+        lastOriginalSeekUptimeMs = SystemClock.uptimeMillis()
         if (shouldUseSeekRecovery()) {
             armSeekRecovery(seconds)
         } else {
@@ -1507,6 +1753,23 @@ class TvVideoPlayerActivity : AppCompatActivity() {
         }
         scheduleAutoHide()
         updateSeekBar()
+    }
+
+    /** 原画模式是否可以发起新的 seek：需过冷却期，且加载中最多只等待 ORIGINAL_SEEK_MAX_WAIT_MS */
+    private fun canStartOriginalSeek(): Boolean {
+        val sinceLastMs = SystemClock.uptimeMillis() - lastOriginalSeekUptimeMs
+        if (sinceLastMs < ORIGINAL_SEEK_MIN_INTERVAL_MS) return false
+        // loading 只是近似信号，系统解码再直接看播放器是否仍在缓冲
+        val systemBuffering = !isUsingVlcBackend() && player?.playbackState == Player.STATE_BUFFERING
+        if ((loading.visibility == View.VISIBLE || systemBuffering) && sinceLastMs < ORIGINAL_SEEK_MAX_WAIT_MS) {
+            return false
+        }
+        return true
+    }
+
+    private fun clearDeferredSeek() {
+        mainHandler.removeCallbacks(deferredSeekRunnable)
+        pendingDeferredSeekSeconds = null
     }
 
     private fun scheduleOriginalRemuxRestart() {
@@ -1590,6 +1853,7 @@ class TvVideoPlayerActivity : AppCompatActivity() {
             seekAdjustTargetSeconds
                 ?: pendingTranscodeSeekSeconds
                 ?: pendingOriginalStreamSeekSeconds
+            ?: pendingDeferredSeekSeconds
         val pos = previewPos ?: actualPos
         if (isPlaybackPlaying()) {
             lastKnownPositionSeconds = actualPos
@@ -1737,6 +2001,8 @@ class TvVideoPlayerActivity : AppCompatActivity() {
     }
 
     private fun showPanel(mode: PanelMode) {
+        // 用户转去操作菜单后，之前被推迟的快进不再执行
+        clearDeferredSeek()
         panelMode = mode
         panelScrim.visibility = View.VISIBLE
         panelContainer.visibility = View.VISIBLE
@@ -1836,6 +2102,8 @@ class TvVideoPlayerActivity : AppCompatActivity() {
                 val q = QUALITY_OPTIONS.getOrNull(position) ?: return
                 if (q == currentQuality) return
                 val keep = currentPositionSeconds()
+                // 用户主动换画质即表达播放意图，与系统解码（换源后直接 play）保持一致
+                vlcPlayWhenReady = true
                 lifecycleScope.launch {
                     if (q == QUALITY_ORIGINAL) {
                         stopTranscodingIfNeeded()
@@ -1857,6 +2125,8 @@ class TvVideoPlayerActivity : AppCompatActivity() {
                 val sel = audioTracks.getOrNull(position) ?: return
                 if (sel.label == currentAudioLabel) return
                 currentAudioLabel = sel.label
+                // 用户主动换音轨即表达播放意图，与系统解码保持一致
+                vlcPlayWhenReady = true
                 lifecycleScope.launch {
                     if (currentQuality == QUALITY_ORIGINAL) {
                         if (noAudioMode) {
@@ -1882,6 +2152,8 @@ class TvVideoPlayerActivity : AppCompatActivity() {
                 if (ch == audioChannelMode) return
                 audioChannelMode = ch
                 val keep = currentPositionSeconds()
+                // 用户主动换声道即表达播放意图，与系统解码保持一致
+                vlcPlayWhenReady = true
                 lifecycleScope.launch {
                     if (currentQuality != QUALITY_ORIGINAL) {
                         stopTranscodingIfNeeded()
@@ -1893,6 +2165,8 @@ class TvVideoPlayerActivity : AppCompatActivity() {
             }
             PanelMode.Subtitle -> {
                 val noSubtitleLabel = getString(R.string.player_no_subtitle)
+                // 用户主动换字幕即表达播放意图（转码换字幕可能整源重启），与系统解码保持一致
+                vlcPlayWhenReady = true
                 if (position == 0) {
                     if (currentSubtitleLabel == noSubtitleLabel) return
                     val prev = currentSubtitleLabel
@@ -1965,6 +2239,8 @@ class TvVideoPlayerActivity : AppCompatActivity() {
                 val idx = position.coerceIn(0, (playlist.size - 1).coerceAtLeast(0))
                 if (idx == currentIndex) return
                 currentIndex = idx
+                // 用户主动切换视频即表达播放意图，即使之前处于暂停
+                vlcPlayWhenReady = true
                 lifecycleScope.launch { prepareAndPlay(keepPositionSeconds = null, showResumeDialog = true) }
                 hidePanel()
             }
@@ -2143,6 +2419,8 @@ class TvVideoPlayerActivity : AppCompatActivity() {
         val targetIndex = currentIndex + offset
         if (targetIndex !in playlist.indices) return false
         currentIndex = targetIndex
+        // 用户主动切换视频即表达播放意图，即使之前处于暂停
+        vlcPlayWhenReady = true
         lifecycleScope.launch {
             prepareAndPlay(keepPositionSeconds = null, showResumeDialog = true)
         }
@@ -2357,7 +2635,11 @@ class TvVideoPlayerActivity : AppCompatActivity() {
     }
 
     private fun showExitConfirm() {
-        val wasPlaying = isPlaybackPlaying()
+        // VLC 处于“等待延迟开播”时 isPlaying 为 false，但用户意图仍是播放，取消退出后应恢复
+        val wasPlaying = isPlaybackPlaying() || (isUsingVlcBackend() && vlcPendingOpen)
+        // 弹出退出框即视为放弃当前快进：否则被推迟的 seek 会在框还开着时把视频重新播起来
+        clearDeferredSeek()
+        clearSeekRecovery()
         if (wasPlaying) runCatching { pausePlayback() }
         val dialog = AlertDialog.Builder(this)
             .setTitle(getString(R.string.player_exit_title))
@@ -2448,7 +2730,7 @@ class TvVideoPlayerActivity : AppCompatActivity() {
         runCatching { stopUiLoop() }
         runCatching { hidePanel() }
         runCatching { hideControls() }
-        runCatching { stopPlayback() }
+        cancelPendingSeekAdjust()
         runCatching { releasePlayer() }
         finish()
     }
@@ -2534,6 +2816,7 @@ class TvVideoPlayerActivity : AppCompatActivity() {
     }
 
     private fun cancelPendingSeekAdjust() {
+        clearDeferredSeek()
         seekKeyHeld = false
         seekHeldKeyCode = 0
         seekAdjustTargetSeconds = null
@@ -2541,6 +2824,7 @@ class TvVideoPlayerActivity : AppCompatActivity() {
         mainHandler.removeCallbacks(continuousSeekTickRunnable)
         mainHandler.removeCallbacks(commitSeekRunnable)
         mainHandler.removeCallbacks(restartOriginalRemuxRunnable)
+        mainHandler.removeCallbacks(restartTranscodeRunnable)
     }
 
     private suspend fun ensureApiReadyForPlayback() {
@@ -2765,6 +3049,8 @@ class TvVideoPlayerActivity : AppCompatActivity() {
 
     private fun onPlayerError(error: PlaybackException) {
         clearSeekRecovery()
+        val prepareGen = prepareRequestGeneration
+        val playGen = playRequestGeneration
         val resumePos = lastKnownPositionSeconds
         val cause = error.cause
         android.util.Log.e(
@@ -2783,6 +3069,7 @@ class TvVideoPlayerActivity : AppCompatActivity() {
                     noAudioMode = true
                     loading.post { loading.visibility = View.VISIBLE }
                     delay(300)
+                    if (!isRetryStillValid(prepareGen, playGen)) return@launch
                     playCurrent(startSeconds = resumePos)
                     return@launch
                 }
@@ -2795,6 +3082,7 @@ class TvVideoPlayerActivity : AppCompatActivity() {
                         currentQuality = fallbackQ
                         loading.post { loading.visibility = View.VISIBLE }
                         delay(300)
+                        if (!isRetryStillValid(prepareGen, playGen)) return@launch
                         playCurrent(startSeconds = resumePos)
                         return@launch
                     }
@@ -2807,6 +3095,7 @@ class TvVideoPlayerActivity : AppCompatActivity() {
                 if (ApiController.isP2pMode) {
                     runCatching { ApiController.ensureP2pPlaybackReady(timeoutMs = 15_000) }
                 }
+                if (!isRetryStillValid(prepareGen, playGen)) return@launch
                 prepareAndPlay(keepPositionSeconds = resumePos, showResumeDialog = false)
             } else {
                 loading.post { loading.visibility = View.GONE }
@@ -2817,6 +3106,8 @@ class TvVideoPlayerActivity : AppCompatActivity() {
 
     private suspend fun handlePlaybackEnded() {
         clearSeekRecovery()
+        val prepareGen = prepareRequestGeneration
+        val playGen = playRequestGeneration
         val dur = lastKnownDurationSeconds
         val pos = lastKnownPositionSeconds
         val isPrematureEnd = dur != null && dur > 0 && pos + 5 < dur
@@ -2828,6 +3119,7 @@ class TvVideoPlayerActivity : AppCompatActivity() {
                 if (ApiController.isP2pMode) {
                     runCatching { ApiController.ensureP2pPlaybackReady(timeoutMs = 15_000) }
                 }
+                if (!isRetryStillValid(prepareGen, playGen)) return
                 prepareAndPlay(keepPositionSeconds = pos, showResumeDialog = false)
                 return
             }
@@ -2835,8 +3127,10 @@ class TvVideoPlayerActivity : AppCompatActivity() {
             showReconnectDialog(pos)
             return
         }
+        // 保存进度需要等网络，期间用户可能已手动切换视频；此时不能再自动切下一集
         saveProgress(forceZero = true)
         mainHandler.post { updateKeepScreenOn() }
+        if (!isRetryStillValid(prepareGen, playGen)) return
         playNextOrExit()
     }
 
@@ -3314,10 +3608,15 @@ class TvVideoPlayerActivity : AppCompatActivity() {
         private const val EXTRA_TITLE = "title"
         private const val EXTRA_IGNORE_FIND_SUB = "ignoreFindSub"
 
-        /** 转码快进时 pause 后等待再 stop，避免 VLC AudioTrack 原生线程未 Detach 崩溃 */
-        private const val DELAY_BEFORE_STOP_MS = 1000L
-        /** stop() 后再等一段时间再 setMedia+play，给 native 线程收尾 */
-        private const val DELAY_AFTER_STOP_MS = 500L
+        /** VLC 停止上一次播放后，延迟多久再装载新媒体并开播，给 native 线程收尾时间 */
+        private const val VLC_RESTART_GAP_MS = 500L
+
+        private const val SYSTEM_RESTART_GAP_MS = 500L
+        /** 原画模式两次 seek（含重建播放）之间的最小间隔 */
+        private const val ORIGINAL_SEEK_MIN_INTERVAL_MS = 2000L
+        /** 原画 seek 因加载中被推迟时，最多等待多久 */
+        private const val ORIGINAL_SEEK_MAX_WAIT_MS = 15000L
+        private const val ORIGINAL_SEEK_DEFERRED_POLL_MS = 300L
         /** 转码重启完成后一段时间内不再立即响应新的快进重启，避免频繁 stop/play 崩溃 */
         private const val TRANSCODE_RESTART_COOLDOWN_MS = 2000L
         /** 转码快进防抖：按下后延迟多久再执行重启 */
