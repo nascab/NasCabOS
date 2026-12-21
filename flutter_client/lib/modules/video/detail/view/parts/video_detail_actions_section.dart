@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import 'dart:async';
+
 import 'package:get/get.dart';
 import 'package:path/path.dart' as p;
 
@@ -499,6 +501,15 @@ class _OperationMenu extends StatelessWidget {
         return;
       }
       VideoItemSyncService.notifyDeleted(ctrl.indexId);
+      if (ctrl.indexId > 0) {
+        // 删除成功后主动触发扫描变动，让服务端刷新索引
+        unawaited(
+          VideoSourceApiService.instance.scanIndex(
+            ctrl.indexId,
+            showLoading: false,
+          ),
+        );
+      }
       closeDetailAfterDelete();
       ToastUtil.show('operation_success'.tr);
     }

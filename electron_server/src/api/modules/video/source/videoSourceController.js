@@ -400,11 +400,27 @@ class VideoSourceController {
         return ResponseUtil.error(req, res, 'validation.VALIDATION_ERROR', 400);
       }
 
+      let scanRoot = scanPath;
       let stat;
       try {
-        stat = await fs.promises.stat(scanPath);
+        stat = await fs.promises.stat(scanRoot);
       } catch (_) {
         stat = null;
+      }
+      if (!stat || !stat.isDirectory()) {
+        // 目录可能已被删除（如详情页删除电视剧/季整夹）：回溯到最近的已存在父目录再扫描，清理失效索引
+        let cursor = path.dirname(scanPath);
+        while (cursor && cursor !== path.dirname(cursor)) {
+          try {
+            const cursorStat = await fs.promises.stat(cursor);
+            if (cursorStat && cursorStat.isDirectory()) {
+              scanRoot = cursor;
+              stat = cursorStat;
+              break;
+            }
+          } catch (_) {}
+          cursor = path.dirname(cursor);
+        }
       }
       if (!stat || !stat.isDirectory()) {
         return ResponseUtil.error(req, res, 'file.FOLDER_NOT_EXIST', 400);
@@ -419,13 +435,13 @@ class VideoSourceController {
         const root = r && r.path ? path.resolve(String(r.path)) : '';
         if (!root) return false;
         const prefix = root.endsWith(path.sep) ? root : `${root}${path.sep}`;
-        return scanPath === root || scanPath.startsWith(prefix);
+        return scanRoot === root || scanRoot.startsWith(prefix);
       });
       if (!matched) {
         return ResponseUtil.error(req, res, 'common.NOT_FOUND', 404);
       }
 
-      const ok = await enqueueScanTaskAndStartWorker(req, scanPath, 'manual_index');
+      const ok = await enqueueScanTaskAndStartWorker(req, scanRoot, 'manual_index');
       return ResponseUtil.success(req, res, { queued: ok ? 1 : 0 }, 'common.SUCCESS', 200);
     } catch (err) {
       return ResponseUtil.error(req, res, 'common.ERROR', 500);

@@ -167,6 +167,10 @@ export class VideoItemActions {
     }
     ToastUtil.show(L10n.t('operation_success', '操作成功'));
     VideoItemSyncService.notifyDeleted(indexId);
+    if (indexId > 0) {
+      // 删除成功后主动触发扫描变动，让服务端刷新索引
+      void new VideoSourceApiService().scanIndex(indexId);
+    }
     if (onDeleted) {
       onDeleted();
     }

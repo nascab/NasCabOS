@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import 'dart:async';
+
 import 'package:get/get.dart';
 import 'package:path/path.dart' as p;
 
@@ -304,6 +306,15 @@ class _AppVideoDetailActionsSectionState
       return;
     }
     VideoItemSyncService.notifyDeleted(widget.ctrl.indexId);
+    if (widget.ctrl.indexId > 0) {
+      // 删除成功后主动触发扫描变动，让服务端刷新索引
+      unawaited(
+        VideoSourceApiService.instance.scanIndex(
+          widget.ctrl.indexId,
+          showLoading: false,
+        ),
+      );
+    }
     _closeDetailAfterDelete();
     ToastUtil.show('operation_success'.tr);
   }

@@ -108,6 +108,14 @@ class VideoDetailViewModel(
                         )
                     }.getOrNull() == true
                 }
+            if (ok) {
+                val item = _state.value.data?.item
+                if (item != null && item.id > 0) {
+                    withContext(Dispatchers.IO) {
+                        runCatching { VideoDetailApiService.scanIndex(item.id) }.getOrNull()
+                    }
+                }
+            }
             onDone(ok)
         }
     }
