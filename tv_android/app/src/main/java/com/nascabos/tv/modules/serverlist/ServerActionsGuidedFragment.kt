@@ -16,9 +16,16 @@ import com.nascabos.tv.core.api.ApiController
 import com.nascabos.tv.core.api.ApiConfig
 import com.nascabos.tv.core.api.AuthApiService
 import com.nascabos.tv.core.api.p2p.P2pIcePreference
+import com.nascabos.tv.core.api.response.ServerStatusResponse
 import com.nascabos.tv.data.model.ServerInfo
 import androidx.fragment.app.FragmentManager
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -655,37 +662,149 @@ private suspend fun resolveChannelForLogin(
 
         ApiController.DevConnectMode.Auto -> {
             if (directUrls.isEmpty() && pairCode.isEmpty()) return ResolveOutcome(null, ResolveFailure.NetworkFailed)
-            val directStatuses = ArrayList<com.nascabos.tv.core.api.response.ServerStatusResponse>(directUrls.size)
-            for (url in directUrls) {
-                val status = checkDirectStatus(url)
-                directStatuses += status
-                if (ApiController.isDebuggable()) {
-                    Log.d(
-                        "ServerConnect",
-                        "resolveChannelForLogin: auto direct probe url='$url' success=${status.success} isNas=${status.isNasCabServer} msg='${status.message?.trim().orEmpty()}'",
-                    )
+            if (pairCode.isEmpty()) {
+                val directStatuses = ArrayList<ServerStatusResponse>(directUrls.size)
+                for (url in directUrls) {
+                    val status = checkDirectStatus(url)
+                    directStatuses += status
+                    if (status.success && status.isNasCabServer) {
+                        return ResolveOutcome(directResolved(url), ResolveFailure.NetworkFailed)
+                    }
                 }
-                if (status.success && status.isNasCabServer) {
-                    return ResolveOutcome(directResolved(url), ResolveFailure.NetworkFailed)
+                val anyNonNas = directStatuses.any { it.success && !it.isNasCabServer }
+                return ResolveOutcome(null, if (anyNonNas) ResolveFailure.NotNasCab else ResolveFailure.NetworkFailed)
+            }
+
+            // 与 Flutter 对齐：直连候选探测与 P2P auto 建连并行竞速，先成功者胜；
+            // P2P 走单次 auto（同时带直连/中继候选），不再拆 DirectOnly/RelayOnly 两次串行建连。
+            val stateLock = Any()
+            val decided = CompletableDeferred<ResolveOutcome>()
+            var directHit: Pair<String, ServerStatusResponse>? = null
+            var directDone = directUrls.isEmpty()
+            var p2pDone = false
+            var p2pStatus: ServerStatusResponse? = null
+            var anyNonNas = false
+
+            fun settleLocked() {
+                if (decided.isCompleted) return
+                val hit = directHit
+                if (hit != null) {
+                    decided.complete(ResolveOutcome(directResolved(hit.first), ResolveFailure.NetworkFailed))
+                } else if (directDone) {
+                    if (p2pDone) {
+                        val ps = p2pStatus
+                        if (ps != null) {
+                            decided.complete(ResolveOutcome(p2pResolved(), ResolveFailure.NetworkFailed))
+                        } else {
+                            decided.complete(
+                                ResolveOutcome(null, if (anyNonNas) ResolveFailure.NotNasCab else ResolveFailure.NetworkFailed),
+                            )
+                        }
+                    }
+                } else if (p2pDone && p2pStatus != null) {
+                    decided.complete(ResolveOutcome(p2pResolved(), ResolveFailure.NetworkFailed))
                 }
             }
 
-            val p2pDirectStatus =
-                if (pairCode.isNotEmpty()) checkP2pStatus(pairCode, P2pIcePreference.DirectOnly) else null
-            if (p2pDirectStatus != null && p2pDirectStatus.success && p2pDirectStatus.isNasCabServer) {
-                return ResolveOutcome(p2pResolved(), ResolveFailure.NetworkFailed)
+            coroutineScope {
+                val directJob =
+                    if (directUrls.isNotEmpty()) {
+                        launch(Dispatchers.IO) {
+                            try {
+                                var found: Pair<String, ServerStatusResponse>? = null
+                                for (url in directUrls) {
+                                    // 800ms 级超时：LAN 可达时快速胜出，不可达时不拖慢并行 P2P 建连
+                                    val status = AuthApiService.checkServerStatus(url, timeoutSeconds = 1)
+                                    if (status.success && !status.isNasCabServer) {
+                                        synchronized(stateLock) { anyNonNas = true }
+                                    }
+                                    if (status.success && status.isNasCabServer) {
+                                        found = url to status
+                                        break
+                                    }
+                                }
+                                synchronized(stateLock) {
+                                    directHit = found
+                                    directDone = true
+                                    settleLocked()
+                                }
+                            } catch (e: CancellationException) {
+                                if (!currentCoroutineContext().isActive) throw e
+                                synchronized(stateLock) {
+                                    directHit = null
+                                    directDone = true
+                                    settleLocked()
+                                }
+                            } catch (_: Exception) {
+                                synchronized(stateLock) {
+                                    directHit = null
+                                    directDone = true
+                                    settleLocked()
+                                }
+                            }
+                        }
+                    } else {
+                        null
+                    }
+                var p2pConnId = 0
+                val p2pJob = launch(Dispatchers.IO) {
+                    try {
+                        // baseUrl 由竞速胜出结果统一设置，P2P 分支不直接切全局 baseUrl；
+                        // 返回本次操作新建连接的所有权标识，复用已有连接时为 0
+                        p2pConnId = ApiController.connectP2pByPairCode(
+                            pairCode,
+                            icePreference = P2pIcePreference.Auto,
+                            applyBaseUrl = false,
+                        )
+                        val st = AuthApiService.checkServerStatus(ApiConfig.p2pBaseUrl, timeoutSeconds = 3)
+                        synchronized(stateLock) {
+                            if (st.success && !st.isNasCabServer) anyNonNas = true
+                            p2pStatus = if (st.success && st.isNasCabServer) st else null
+                            p2pDone = true
+                            settleLocked()
+                        }
+                    } catch (e: CancellationException) {
+                        if (!currentCoroutineContext().isActive) throw e
+                        // 内部超时等非主动取消：作为竞速失败收尾，避免 decided 永久等待
+                        synchronized(stateLock) {
+                            p2pStatus = null
+                            p2pDone = true
+                            settleLocked()
+                        }
+                    } catch (_: Exception) {
+                        synchronized(stateLock) {
+                            p2pStatus = null
+                            p2pDone = true
+                            settleLocked()
+                        }
+                    } finally {
+                        // 协程被取消（如整页退出）时清理本分支已建立的 P2P 连接
+                        if (p2pConnId != 0 && !currentCoroutineContext().isActive) {
+                            withContext(NonCancellable) {
+                                runCatching { ApiController.disconnectP2pIfConnectionId(p2pConnId) }
+                            }
+                        }
+                    }
+                }
+                if (directUrls.isEmpty()) {
+                    synchronized(stateLock) { settleLocked() }
+                }
+                val outcome = decided.await()
+                if (outcome.resolved?.baseUrl == ApiConfig.p2pBaseUrl) {
+                    directJob?.cancel()
+                } else {
+                    // 直连先胜出或双败：取消 P2P 分支并作废在途建连（含 HTTP/WS）
+                    ApiController.cancelP2pConnect()
+                    p2pJob.cancel()
+                    p2pJob.join()
+                    // 若 P2P 分支已完成建连（例如正在校验状态时直连胜出），按连接代次清理遗留连接
+                    val id = p2pConnId
+                    if (id != 0) {
+                        ApiController.disconnectP2pIfConnectionId(id)
+                    }
+                }
+                outcome
             }
-
-            val p2pRelayStatus =
-                if (pairCode.isNotEmpty()) checkP2pStatus(pairCode, P2pIcePreference.RelayOnly) else null
-            if (p2pRelayStatus != null && p2pRelayStatus.success && p2pRelayStatus.isNasCabServer) {
-                return ResolveOutcome(p2pResolved(), ResolveFailure.NetworkFailed)
-            }
-
-            val anyNonNas =
-                (directStatuses.any { it.success && !it.isNasCabServer }) ||
-                    listOf(p2pDirectStatus, p2pRelayStatus).any { it != null && it.success && !it.isNasCabServer }
-            ResolveOutcome(null, if (anyNonNas) ResolveFailure.NotNasCab else ResolveFailure.NetworkFailed)
         }
     }
 }

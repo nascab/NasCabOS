@@ -37,14 +37,62 @@ class P2pRtcClient(
     private val factory: PeerConnectionFactory,
     private val gson: Gson = Gson(),
     private val onRtcConnectionLost: (() -> Unit)? = null,
+    /** 纯直连探测：本地已滤除 TURN，同时丢弃对端发来的 relay 候选，避免中继对抢跑导致误判。 */
+    private val directOnly: Boolean = false,
 ) {
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
+    private val signalLock = Any()
+    private val pendingOutgoingSignals = mutableListOf<Map<String, Any?>>()
+    @Volatile
+    private var offerSent = false
+    @Volatile
+    private var closedByUs = false
+    @Volatile
+    private var prewarmAborted = false
+
+    /** 预热废弃标记：session:ready 的 ICE 与预热不一致时在放行 readySignal 前同步调用，避免旧 RTC 抢先发 offer。 */
+    fun abortPrewarm() {
+        prewarmAborted = true
+    }
+
     private var pc: PeerConnection? = null
+    private val remoteLock = Any()
+    private var remoteDescriptionSet: Boolean = false
+    private val pendingRemoteCandidates = ArrayList<IceCandidate>()
     private val channels: MutableMap<P2pRtcChannel, ChannelState> = ConcurrentHashMap()
     private var heartbeatJob: Job? = null
+    @Volatile
+    private var disconnectedSinceMs: Long = 0L
+    private var disconnectWatchJob: Job? = null
 
-    suspend fun start(wantedChannels: List<P2pRtcChannel>) {
+    private fun candidateTypeOf(candidate: String): String {
+        val marker = " typ "
+        val idx = candidate.indexOf(marker)
+        if (idx < 0) return ""
+        val rest = candidate.substring(idx + marker.length).trim()
+        return rest.substringBefore(' ').lowercase()
+    }
+
+    private fun sendOrBufferSignal(payload: Map<String, Any?>) {
+        synchronized(signalLock) {
+            if (offerSent) {
+                sendWsJson(payload)
+            } else {
+                pendingOutgoingSignals.add(payload)
+            }
+        }
+    }
+
+    /**
+     * @param readySignal 预热模式的放行信号（如 WS session:ready）。传入时 PC 创建、通道 attach、
+     * createOffer、setLocalDescription 立即执行（ICE gather 与 WS 建连并行），offer 与 offer 前
+     * 收集到的本地候选等信号到达后再发出。
+     */
+    suspend fun start(
+        wantedChannels: List<P2pRtcChannel>,
+        readySignal: CompletableDeferred<Unit>? = null,
+    ) {
         val sid = sessionId.trim()
         if (sid.isEmpty()) throw IllegalArgumentException("p2p_session_invalid")
 
@@ -65,11 +113,14 @@ class P2pRtcClient(
             builder.createIceServer()
         }
 
+        val policy = iceTransportPolicy?.trim()?.lowercase().orEmpty()
         val config = PeerConnection.RTCConfiguration(rtcIceServers).apply {
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
-            if (!iceTransportPolicy.isNullOrBlank()) {
+            // 预热候选池：在 createOffer 前预先 gather 候选，减少中继/直连竞速随机性（与 Flutter 对齐）
+            iceCandidatePoolSize = 2
+            if (policy.isNotEmpty()) {
                 this.iceTransportsType =
-                    if (iceTransportPolicy.trim().lowercase() == "relay") {
+                    if (policy == "relay") {
                         PeerConnection.IceTransportsType.RELAY
                     } else {
                         PeerConnection.IceTransportsType.ALL
@@ -81,28 +132,65 @@ class P2pRtcClient(
             override fun onIceCandidate(candidate: IceCandidate) {
                 val c = candidate.sdp
                 if (c.isNullOrBlank()) return
-                sendWsJson(
-                    mapOf(
-                        "type" to "webrtc:candidate",
-                        "sessionId" to sid,
-                        "candidate" to mapOf(
-                            "candidate" to c,
-                            "sdpMid" to candidate.sdpMid,
-                            "sdpMLineIndex" to candidate.sdpMLineIndex,
-                        ),
+                val currentPc = pc ?: return
+                val payload = mapOf(
+                    "type" to "webrtc:candidate",
+                    "sessionId" to sid,
+                    "candidate" to mapOf(
+                        "candidate" to c,
+                        "sdpMid" to candidate.sdpMid,
+                        "sdpMLineIndex" to candidate.sdpMLineIndex,
                     ),
                 )
+                val typ = candidateTypeOf(c)
+                if (typ == "relay" && policy != "relay") {
+                    // 中继候选延迟发送：优先让直连候选被测试和 nominate；延迟窗口内已直连成功则丢弃
+                    scope.launch {
+                        delay(RELAY_CANDIDATE_DELAY_MS)
+                        if (pc !== currentPc) return@launch
+                        if (currentPc.connectionState() == PeerConnection.PeerConnectionState.CONNECTED) {
+                            return@launch
+                        }
+                        sendOrBufferSignal(payload)
+                    }
+                } else {
+                    sendOrBufferSignal(payload)
+                }
             }
 
             override fun onConnectionChange(newState: PeerConnection.PeerConnectionState) {
-                if (newState == PeerConnection.PeerConnectionState.FAILED ||
-                    newState == PeerConnection.PeerConnectionState.CLOSED ||
-                    newState == PeerConnection.PeerConnectionState.DISCONNECTED
-                ) {
-                    scope.launch {
-                        runCatching { onRtcConnectionLost?.invoke() }
-                        close()
+                when (newState) {
+                    PeerConnection.PeerConnectionState.CONNECTED -> {
+                        disconnectedSinceMs = 0L
+                        disconnectWatchJob?.cancel()
+                        disconnectWatchJob = null
                     }
+                    PeerConnection.PeerConnectionState.DISCONNECTED -> {
+                        val nowMs = System.currentTimeMillis()
+                        if (disconnectedSinceMs == 0L) disconnectedSinceMs = nowMs
+                        // DISCONNECTED 先给宽限期等待 ICE 自愈；超过宽限期仍未恢复才按断线触发重连
+                        if (disconnectWatchJob?.isActive != true) {
+                            val currentPc = pc
+                            disconnectWatchJob = scope.launch {
+                                delay(DISCONNECT_GRACE_MS)
+                                if (pc !== currentPc || closedByUs) return@launch
+                                if (currentPc?.connectionState() == PeerConnection.PeerConnectionState.DISCONNECTED) {
+                                    runCatching { onRtcConnectionLost?.invoke() }
+                                }
+                            }
+                        }
+                    }
+                    PeerConnection.PeerConnectionState.FAILED,
+                    PeerConnection.PeerConnectionState.CLOSED -> {
+                        disconnectWatchJob?.cancel()
+                        disconnectWatchJob = null
+                        scope.launch {
+                            val byUs = closedByUs
+                            runCatching { close() }
+                            if (!byUs) runCatching { onRtcConnectionLost?.invoke() }
+                        }
+                    }
+                    else -> {}
                 }
             }
 
@@ -120,6 +208,10 @@ class P2pRtcClient(
 
         val peerConnection = factory.createPeerConnection(config, observer)
             ?: throw IllegalStateException("p2p_pc_create_failed")
+        synchronized(remoteLock) {
+            remoteDescriptionSet = false
+            pendingRemoteCandidates.clear()
+        }
         pc = peerConnection
 
         suspend fun attachChannel(c: P2pRtcChannel) {
@@ -213,15 +305,36 @@ class P2pRtcClient(
             deferred.await()
         }
 
-        sendWsJson(
-            mapOf(
-                "type" to "webrtc:offer",
-                "sessionId" to sid,
-                "offer" to mapOf("type" to offer.type.canonicalForm(), "sdp" to offer.description),
-            ),
-        )
+        if (readySignal != null) {
+            readySignal.await()
+            // 等待期间预热可能被废弃（session:ready 的 iceServers 与预热不一致或已清理）
+            if (pc !== peerConnection || closedByUs || prewarmAborted) {
+                throw IllegalStateException("p2p_prewarm_aborted")
+            }
+        }
 
-        channels.values.map { it.ready }.forEach { it.await() }
+        val pendingSignals: List<Map<String, Any?>>
+        synchronized(signalLock) {
+            offerSent = true
+            sendWsJson(
+                mapOf(
+                    "type" to "webrtc:offer",
+                    "sessionId" to sid,
+                    "offer" to mapOf("type" to offer.type.canonicalForm(), "sdp" to offer.description),
+                ),
+            )
+            pendingSignals = pendingOutgoingSignals.toList()
+            pendingOutgoingSignals.clear()
+        }
+        for (signal in pendingSignals) {
+            sendWsJson(signal)
+        }
+
+        // 只 gate api 通道：主连接可用即视为建连成功，其余通道随后陆续 open（与 Flutter 对齐）
+        val apiState = channels[P2pRtcChannel.Api]
+        if (apiState != null && wantedChannels.contains(P2pRtcChannel.Api)) {
+            kotlinx.coroutines.withTimeout(10_000) { apiState.ready.await() }
+        }
 
         heartbeatJob?.cancel()
         heartbeatJob = scope.launch {
@@ -254,8 +367,25 @@ class P2pRtcClient(
                 if (t.isNotEmpty() && sdp.isNotEmpty()) {
                     val desc = SessionDescription(SessionDescription.Type.fromCanonicalForm(t), sdp)
                     peerConnection.setRemoteDescription(object : org.webrtc.SdpObserver {
-                        override fun onSetSuccess() {}
-                        override fun onSetFailure(error: String) {}
+                        override fun onSetSuccess() {
+                            // 远端描述生效后再提交此前缓存的候选，避免 addIceCandidate 失败丢失
+                            val toAdd: List<IceCandidate>
+                            synchronized(remoteLock) {
+                                if (pc !== peerConnection) return
+                                remoteDescriptionSet = true
+                                toAdd = pendingRemoteCandidates.toList()
+                                pendingRemoteCandidates.clear()
+                            }
+                            for (cand in toAdd) {
+                                runCatching { peerConnection.addIceCandidate(cand) }
+                                    .onFailure { Log.d("P2pRtc", "flush remote candidate failed: $it") }
+                            }
+                        }
+
+                        override fun onSetFailure(error: String) {
+                            Log.d("P2pRtc", "setRemoteDescription failed: $error")
+                        }
+
                         override fun onCreateSuccess(desc: SessionDescription) {}
                         override fun onCreateFailure(error: String) {}
                     }, desc)
@@ -269,9 +399,26 @@ class P2pRtcClient(
             if (c is Map<*, *>) {
                 val candidate = c["candidate"]?.toString().orEmpty()
                 if (candidate.isEmpty()) return
+                if (directOnly && candidate.contains(" typ relay")) {
+                    Log.d("P2pRtc", "directOnly: 丢弃对端中继候选")
+                    return
+                }
                 val sdpMid = c["sdpMid"]?.toString()
                 val lineIndex = c["sdpMLineIndex"]?.toString()?.toIntOrNull() ?: -1
-                peerConnection.addIceCandidate(IceCandidate(sdpMid, lineIndex, candidate))
+                val iceCandidate = IceCandidate(sdpMid, lineIndex, candidate)
+                var readyToAdd = false
+                synchronized(remoteLock) {
+                    if (pc !== peerConnection) return
+                    if (!remoteDescriptionSet) {
+                        // 远端 SDP 尚未设置完成：先缓存，等 setRemoteDescription 成功后统一提交
+                        pendingRemoteCandidates.add(iceCandidate)
+                    } else {
+                        readyToAdd = true
+                    }
+                }
+                if (readyToAdd) {
+                    peerConnection.addIceCandidate(iceCandidate)
+                }
             }
         }
     }
@@ -284,14 +431,39 @@ class P2pRtcClient(
                 val out = mutableMapOf<String, String>()
                 val nowMs = System.currentTimeMillis()
                 val statsMap = report.statsMap
-                val candidatePair = statsMap.values.firstOrNull { it.type == "candidate-pair" && it.members["state"] == "succeeded" }
+                val succeededPairs = statsMap.values.filter { it.type == "candidate-pair" && it.members["state"] == "succeeded" }
+                val candidatePair =
+                    succeededPairs.firstOrNull {
+                        val nominated = it.members["nominated"]
+                        nominated == true || nominated?.toString() == "true"
+                    } ?: succeededPairs.maxByOrNull { pair ->
+                        val sent = pair.members["bytesSent"]?.toString()?.toDoubleOrNull() ?: 0.0
+                        val received = pair.members["bytesReceived"]?.toString()?.toDoubleOrNull() ?: 0.0
+                        sent + received
+                    }
                 if (candidatePair != null) {
                     val localId = candidatePair.members["localCandidateId"]?.toString().orEmpty()
                     val local = statsMap[localId]
+                    val remoteId = candidatePair.members["remoteCandidateId"]?.toString().orEmpty()
+                    val remote = statsMap[remoteId]
+                    val localType = local?.members?.get("candidateType")?.toString()?.trim()?.lowercase().orEmpty()
+                    val remoteType = remote?.members?.get("candidateType")?.toString()?.trim()?.lowercase().orEmpty()
+                    // 实际传输类型需同时看两端候选：任一端为 relay 即属于中继路径
+                    val effectiveType =
+                        when {
+                            localType == "relay" || remoteType == "relay" -> "relay"
+                            localType.isNotEmpty() -> localType
+                            remoteType.isNotEmpty() -> remoteType
+                            else -> ""
+                        }
                     if (local != null) {
                         out["protocol"] = local.members["protocol"]?.toString().orEmpty()
-                        out["type"] = local.members["candidateType"]?.toString().orEmpty()
+                    } else if (remote != null) {
+                        out["protocol"] = remote.members["protocol"]?.toString().orEmpty()
                     }
+                    out["type"] = effectiveType
+                    if (localType.isNotEmpty()) out["localType"] = localType
+                    if (remoteType.isNotEmpty()) out["remoteType"] = remoteType
                     val rtt = candidatePair.members["currentRoundTripTime"]?.toString()?.toDoubleOrNull()
                     if (rtt != null) out["rttMs"] = (rtt * 1000).toInt().toString()
                     candidatePair.members["bytesSent"]?.toString()?.let { out["bytesSent"] = it }
@@ -331,6 +503,7 @@ class P2pRtcClient(
         channel: P2pRtcChannel,
         path: String,
         headers: Map<String, String> = emptyMap(),
+        onClosed: (() -> Unit)? = null,
     ): P2pWsTunnel {
         val st = requireChannel(channel)
         val id = "${System.nanoTime()}_${Random().nextInt(1 shl 30)}"
@@ -342,7 +515,10 @@ class P2pRtcClient(
                 if (st.dc.state() != DataChannel.State.OPEN) throw IllegalStateException("p2p_dc_not_open")
                 sendText(st, gson.toJson(payload))
             },
-            onClose = { st.wsTunnels.remove(id) },
+            onClose = {
+                st.wsTunnels.remove(id)
+                runCatching { onClosed?.invoke() }
+            },
         )
         st.wsTunnels[id] = ws
 
@@ -376,7 +552,11 @@ class P2pRtcClient(
         cancelSignal: CompletableDeferred<Unit>? = null,
     ): P2pApiResponse {
         val st = requireChannel(channel)
-        st.ready.await()
+        try {
+            kotlinx.coroutines.withTimeout(15_000) { st.ready.await() }
+        } catch (_: Exception) {
+            throw IllegalStateException("p2p_dc_not_open")
+        }
         if (st.dc.state() != DataChannel.State.OPEN) throw IllegalStateException("p2p_dc_not_open")
 
         fun drainLimitBytes(): Long {
@@ -491,7 +671,11 @@ class P2pRtcClient(
         timeoutMs: Long = 5 * 60_000L,
     ): P2pApiStreamResponse {
         val st = requireChannel(channel)
-        st.ready.await()
+        try {
+            kotlinx.coroutines.withTimeout(15_000) { st.ready.await() }
+        } catch (_: Exception) {
+            throw IllegalStateException("p2p_dc_not_open")
+        }
         if (st.dc.state() != DataChannel.State.OPEN) throw IllegalStateException("p2p_dc_not_open")
 
         suspend fun waitDrain() {
@@ -594,10 +778,54 @@ class P2pRtcClient(
         )
     }
 
+    /** 等待指定通道完成应用层握手（`<prefix>:ready`）并处于 OPEN，超时返回 false。 */
+    suspend fun waitChannelOpen(
+        channel: P2pRtcChannel,
+        timeoutMs: Long = 15_000,
+    ): Boolean {
+        val st = channels[channel] ?: return false
+        return try {
+            kotlinx.coroutines.withTimeout(timeoutMs) { st.ready.await() }
+            st.dc.state() == DataChannel.State.OPEN
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /** 连接是否仍健康：API 通道 OPEN，且不处于 FAILED/CLOSED 或超过宽限期的 DISCONNECTED。 */
+    fun isHealthy(disconnectGraceMs: Long = DISCONNECT_GRACE_MS): Boolean {
+        val current = pc ?: return false
+        if (closedByUs) return false
+        if (channels[P2pRtcChannel.Api]?.dc?.state() != DataChannel.State.OPEN) return false
+        return when (current.connectionState()) {
+            PeerConnection.PeerConnectionState.FAILED,
+            PeerConnection.PeerConnectionState.CLOSED -> false
+            PeerConnection.PeerConnectionState.DISCONNECTED -> {
+                val since = disconnectedSinceMs
+                since == 0L || System.currentTimeMillis() - since <= disconnectGraceMs
+            }
+            else -> true
+        }
+    }
+
+    /** 主连接上是否存在进行中的请求（用于中继→直连升级探测避让，避免打断在途请求）。 */
+    fun hasPendingRequests(): Boolean {
+        return channels.values.any {
+            it.pending.isNotEmpty() || it.pendingChunks.isNotEmpty() || it.pendingStreams.isNotEmpty()
+        }
+    }
+
     suspend fun close() {
+        closedByUs = true
         heartbeatJob?.cancel()
         heartbeatJob = null
+        disconnectWatchJob?.cancel()
+        disconnectWatchJob = null
 
+        synchronized(remoteLock) {
+            remoteDescriptionSet = false
+            pendingRemoteCandidates.clear()
+        }
         val peerConnection = pc
         pc = null
 
@@ -666,6 +894,14 @@ class P2pRtcClient(
             val type = object : TypeToken<Map<String, Any?>>() {}.type
             gson.fromJson<Map<String, Any?>>(text, type)
         }.getOrNull()
+    }
+
+    companion object {
+        /** 中继候选发送延迟：给直连（host/srflx）候选 1.5s 先发优势，避免直连可用仍被中继对抢先 nominate。 */
+        private const val RELAY_CANDIDATE_DELAY_MS = 1500L
+
+        /** 断线宽限期：DISCONNECTED 持续超过该时长仍未恢复才触发重连。 */
+        private const val DISCONNECT_GRACE_MS = 3000L
     }
 
     /** Gson 将 JSON 数字解析为 Double，toString() 得到 "200.0"，toIntOrNull() 为 null。需先处理 Number。 */

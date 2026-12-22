@@ -156,8 +156,12 @@ class FeatureHostActivity : AppCompatActivity(), AppHostActivity {
                 ApiController.DevConnectMode.P2pRelay -> P2pIcePreference.RelayOnly
                 else -> P2pIcePreference.Auto
             }
-        runCatching { ApiController.connectP2pByPairCode(code, icePreference = pref) }
-        if (ApiController.baseUrl.trim().isEmpty()) {
+        val connected =
+            runCatching {
+                ApiController.connectP2pByPairCode(code, icePreference = pref)
+            }.isSuccess
+        // 仅建连成功且地址仍为空时才兜底设置 P2P 地址；失败时保留空地址与失败状态
+        if (connected && ApiController.baseUrl.trim().isEmpty()) {
             ApiController.setBaseUrl(ApiConfig.p2pBaseUrl)
         }
     }

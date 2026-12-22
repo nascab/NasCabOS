@@ -12,8 +12,10 @@ import com.nascabos.tv.core.api.p2p.P2pApiStreamResponse
 import com.nascabos.tv.data.storage.ServerStore
 import com.nascabos.tv.core.util.ServerVersionUtil
 import com.nascabos.tv.modules.video_player.P2pLocalHttpProxy
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -184,9 +186,14 @@ object ApiController {
     }
 
     fun setBaseUrl(baseUrl: String) {
-        state = state.copy(baseUrl = baseUrl.trim())
+        val normalized = baseUrl.trim()
+        // 切换到 HTTP 直连服务器或清空地址：统一作废旧 P2P 的连接、重连和升级任务
+        if (normalized != ApiConfig.p2pBaseUrl) {
+            p2pManager?.abandonForNonP2pTarget()
+        }
+        state = state.copy(baseUrl = normalized)
         _connectChannelRevision.value = _connectChannelRevision.value + 1
-        P2pLocalHttpProxy.setP2pActive(baseUrl.trim() == ApiConfig.p2pBaseUrl)
+        P2pLocalHttpProxy.setP2pActive(normalized == ApiConfig.p2pBaseUrl)
     }
 
     /**
@@ -244,14 +251,58 @@ object ApiController {
         return null
     }
 
+    /**
+     * 建立 P2P 连接。
+     * @return 本次操作新建连接的独立所有权标识（复用已有连接时为 0），调用方取消/失败时仅可按该标识清理。
+     */
     suspend fun connectP2pByPairCode(
         pairCode: String,
         icePreference: P2pIcePreference = P2pIcePreference.Auto,
-    ) {
-        withContext(Dispatchers.IO) {
-            requireP2p().connectByPairCode(pairCode, preference = icePreference)
+        applyBaseUrl: Boolean = true,
+    ): Int {
+        val p2p = requireP2p()
+        val epochBefore = p2p.currentCancelEpoch()
+        var ownedConnId = 0
+        try {
+            withContext(Dispatchers.IO) {
+                ownedConnId = p2p.connectByPairCode(pairCode, preference = icePreference)
+            }
+        } catch (e: CancellationException) {
+            // 若建连实际上已完成但协程恰在返回前被取消：仅清理本次操作自己创建的那条连接
+            cleanupOwnedP2pConnection(p2p, ownedConnId)
+            throw e
         }
-        setBaseUrl(ApiConfig.p2pBaseUrl)
+        // 建连期间被取消（如直连竞速胜出）：不切换 baseUrl，并清理本次操作的连接，避免遗留
+        if (epochBefore != p2p.currentCancelEpoch()) {
+            cleanupOwnedP2pConnection(p2p, ownedConnId)
+            throw IllegalStateException("p2p_connect_cancelled")
+        }
+        if (applyBaseUrl) {
+            setBaseUrl(ApiConfig.p2pBaseUrl)
+        }
+        return ownedConnId
+    }
+
+    private suspend fun cleanupOwnedP2pConnection(p2p: P2pManager, ownedConnId: Int) {
+        if (ownedConnId <= 0) return
+        withContext(NonCancellable) {
+            runCatching { p2p.disconnectIfConnectionId(ownedConnId) }
+        }
+    }
+
+    /** 作废在途 P2P 建连尝试（用于直连竞速胜出），不阻塞等待其在下一个检查点自行清理。 */
+    fun cancelP2pConnect() {
+        p2pManager?.cancelPendingConnect()
+    }
+
+    /** 当前活跃 P2P 连接代次；无连接为 0。 */
+    fun p2pConnectionId(): Int = p2pManager?.currentConnectionId() ?: 0
+
+    /** 仅当指定连接仍是当前活跃连接时才断开，供竞速失败分支清理自己建立的 P2P。 */
+    suspend fun disconnectP2pIfConnectionId(connectionId: Int) {
+        withContext(Dispatchers.IO) {
+            p2pManager?.disconnectIfConnectionId(connectionId)
+        }
     }
 
     suspend fun disconnectP2p() {
