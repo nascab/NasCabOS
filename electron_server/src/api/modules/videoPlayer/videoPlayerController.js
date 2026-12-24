@@ -13,6 +13,8 @@ const { spawnSync } = require('node:child_process');
 const config = require('../../../config/config');
 const FileUtil = require('../../../utils/fileUtil');
 const { hasPermission } = require('../../../utils/permissionUtil');
+const videoQualityUtil = require('../../../utils/videoQualityUtil');
+const webPlayableUtil = require('../../../utils/webPlayableUtil');
 const thunderSubtitleService = require('./thunderSubtitleService');
 
 ffmpeg.setFfmpegPath(ffmpegPath.path);
@@ -111,22 +113,25 @@ function _normalizeText(v) {
   return String(v).trim();
 }
 
-function _isMp4CompatibleAudioCodec(codecName) {
-  const codec = _normalizeText(codecName).toLowerCase();
-  if (!codec) return true;
-  return new Set(['aac', 'alac', 'ac3', 'eac3', 'ec3', 'mp3', 'mp2']).has(codec);
-}
-
-async function _shouldFallbackMovCopyAudio(db, filePath) {
-  const ext = path.extname(_normalizeText(filePath)).toLowerCase();
-  if (ext !== '.mov') return false;
-
+/**
+ * copy 路径下音频是否需要转成 aac。
+ * 这里判断的是「浏览器/通用播放器能不能解」，不是容器装不装得下：
+ * AC3 / E-AC3 / DTS / PCM 等编码 mp4 容器装得下，但桌面 Chrome / Firefox 解不了，
+ * 原样 copy 出去播放器只会报 MEDIA_ERR_SRC_NOT_SUPPORTED。
+ * @param {number} audioOrdinal 选中的音频流序号（对应 audioMapIndex），无效时取第一路
+ */
+async function _shouldFallbackCopyAudio(db, filePath, audioOrdinal) {
   const result = await videoPlayerService.getCachedOrProbeVideoInfo(db, filePath).catch(() => null);
   const streams = result && result.videoInfo && Array.isArray(result.videoInfo.streams) ? result.videoInfo.streams : [];
-  const audioStream = streams.find(s => s && s.codec_type === 'audio');
-  if (!audioStream) return false;
+  const audioStreams = streams.filter(s => s && s.codec_type === 'audio');
+  if (audioStreams.length === 0) return false;
+  const selected =
+    Number.isInteger(audioOrdinal) && audioOrdinal >= 0 && audioOrdinal < audioStreams.length
+      ? audioStreams[audioOrdinal]
+      : audioStreams[0];
+  if (!selected) return false;
 
-  return !_isMp4CompatibleAudioCodec(audioStream.codec_name);
+  return !webPlayableUtil.isWebPlayableAudioCodec(selected.codec_name);
 }
 
 /** Subtitle codecs that can be remuxed into MP4 with -c copy (bitmap / exotic subs still excluded). */
@@ -503,6 +508,24 @@ class VideoPlayerController {
           info.preference = preference;
         }
       }
+      // 可选清晰度档位（前端据此渲染清晰度菜单，不必自己维护档位表）
+      try {
+        info.qualities = videoQualityUtil.listQualities({ width: info.width, height: info.height });
+      } catch (_) {}
+      // 浏览器直连可行性参考：ok 只是「主流浏览器交集」的结论，最终仍应由客户端结合自身能力判定
+      // （例如 Safari / 带 HEVC 硬解的 Edge 能放 HEVC），服务端不据此强制重编码。
+      try {
+        const streams = Array.isArray(info.streams) ? info.streams : [];
+        const directPlay = webPlayableUtil.analyzeDirectPlay(streams);
+        info.directPlay = {
+          ok: directPlay.ok,
+          reason: directPlay.reason,
+          note: directPlay.note,
+          videoCodec: directPlay.videoCodec,
+          audioCodecs: directPlay.audioCodecs,
+          mimeCandidates: webPlayableUtil.mimeCandidates(directPlay),
+        };
+      } catch (_) {}
       return ResponseUtil.success(req, res, info);
     } catch (e) {
       return ResponseUtil.error(req, res, 'videoPlayer.GET_INFO_FAILED', 500, { error: e.message });
@@ -663,14 +686,42 @@ class VideoPlayerController {
   }
 
   /**
+   * 列出某个视频可选清晰度档位
+   * Query: filePath
+   * 响应: { qualities: [{key,label,width,height,bitrate,desc,available,upscale,recommended}], source: {width,height} }
+   */
+  async listQualities(req, res) {
+    try {
+      const filePath = req.query && req.query.filePath ? String(req.query.filePath).trim() : '';
+      if (!filePath) {
+        return ResponseUtil.error(req, res, 'file.INVALID_PATH');
+      }
+      const playbackSource = await videoPlayerService.resolvePlaybackSource(filePath);
+      const probe = await videoPlayerService
+        .getCachedOrProbeVideoInfo(req.dbVideo, playbackSource.playableFilePath)
+        .catch(() => null);
+      const info = probe && probe.videoInfo ? probe.videoInfo : {};
+      const width = Number(info.width) || 0;
+      const height = Number(info.height) || 0;
+      return ResponseUtil.success(req, res, {
+        qualities: videoQualityUtil.listQualities({ width, height }),
+        source: { width, height },
+      });
+    } catch (e) {
+      return ResponseUtil.error(req, res, 'videoPlayer.GET_INFO_FAILED', 500, { error: e.message });
+    }
+  }
+
+  /**
    * Start or Restart Transcoding (HLS)
-   * Query: filePath, playId, seek, quality, bitrate, audioIndex, subtitleIndex
+   * Query: filePath, playId, seek, quality, width, resolution, bitrate, audioIndex, subtitleIndex
    * Returns: m3u8 playlist content or redirect
    */
   async transcode(req, res) {
     try {
       await tableVideoTranscodeSession.deleteOlderThanMs(24 * 60 * 60 * 1000, req.dbVideo).catch(() => null);
       const { filePath, playId, seek, width, resolution, bitrate, audioIndex, subtitleIndex, subtitlePath, subtitleBurn, client, device_id, deviceId } = req.query;
+      const qualityKey = videoQualityUtil.normalizeQualityKey(req.query && req.query.quality);
 
       if (!filePath || !playId) {
         return ResponseUtil.error(req, res, 'videoPlayer.INVALID_PARAMS');
@@ -720,6 +771,27 @@ class VideoPlayerController {
         subtitleBurn: effectiveSubtitleBurn,
         segmentDurationSeconds: 2,
       };
+
+      // 清晰度档位：quality 是规范入口，档位自带宽高与码率。
+      // 显式传的 width/resolution/bitrate 优先级更高（兼容老客户端），这里只补缺。
+      if (qualityKey) {
+        const tier = videoQualityUtil.resolveQuality(qualityKey);
+        if (tier) {
+          baseOptions.quality = tier.key;
+          baseOptions.width = baseOptions.width || tier.width;
+          baseOptions.resolution = baseOptions.resolution || `${tier.width}x${tier.height}`;
+          baseOptions.bitrate = baseOptions.bitrate || tier.bitrate;
+        }
+      }
+      // 峰值码率约束统一按「最终生效的 bitrate」推导（1.5x / 2x）。
+      // 不能按档位码率推导：客户端同时传 quality 与更大的 bitrate 时会出现 maxrate < bitrate。
+      if (baseOptions.bitrate) {
+        const rc = videoQualityUtil.rateControl(baseOptions.bitrate);
+        if (rc) {
+          baseOptions.maxrate = rc.maxrate;
+          baseOptions.bufsize = rc.bufsize;
+        }
+      }
 
       const optionsJson = (() => {
         try {
@@ -975,6 +1047,31 @@ class VideoPlayerController {
         res.status(400).send('Missing filePath');
         return;
       }
+
+      // 清晰度：quality 档位优先，其次裸 width / resolution / bitrate（兼容老客户端）。
+      // copy 是纯 remux，缩放必须重编码，所以带了缩放目标就自动退到重编码分支。
+      const qualityKey = videoQualityUtil.normalizeQualityKey(req.query && req.query.quality);
+      const tier = qualityKey && qualityKey !== 'original' ? videoQualityUtil.resolveQuality(qualityKey) : null;
+      const widthRaw = req.query && req.query.width !== undefined ? Number(req.query.width) : NaN;
+      // 旧协议：resolution 形如 1920x1080，取宽度
+      let legacyResolutionWidth = 0;
+      if (req.query && req.query.resolution) {
+        const m = String(req.query.resolution).trim().match(/^(\d+)\s*x\s*(\d+)$/i);
+        if (m) legacyResolutionWidth = Number(m[1]) || 0;
+      }
+      const targetWidth =
+        tier && tier.width > 0
+          ? tier.width
+          : Number.isFinite(widthRaw) && widthRaw > 0
+            ? Math.floor(widthRaw)
+            : legacyResolutionWidth;
+      const targetBitrate = tier && tier.bitrate ? tier.bitrate : _normalizeText(req.query && req.query.bitrate);
+      const needsScale = targetWidth > 0;
+      // 视频编码不在这里按编码表强制重编码：HEVC 等编码能否直放取决于播放器/平台能力，
+      // 服务端误判的代价不对称（原本能硬解直看的 4K 原片被推上实时转码）。是否切换档位
+      // 由客户端参考 /info 的 directPlay 决定，服务端只忠实执行档位与音频兼容性处理。
+      const effectiveMode = needsScale ? 'transcode' : mode;
+      const scaleFilter = needsScale ? videoQualityUtil.scaleFilter(targetWidth) : null;
       const resolvedPath = path.resolve(filePath);
       if (!fs.existsSync(resolvedPath)) {
         res.status(404).send('Not Found');
@@ -1010,8 +1107,11 @@ class VideoPlayerController {
           }
         }
         cmd.outputOptions(['-movflags', 'frag_keyframe+empty_moov+delay_moov']).outputFormat('mp4');
-        if (mode === 'copy') {
-          const fallbackMovAudio = await _shouldFallbackMovCopyAudio(req.dbVideo, resolvedPath);
+        if (effectiveMode === 'copy') {
+          // 音频是否转 aac：按「浏览器能否解码」判定（AC3/E-AC3/DTS 等容器装得下但解不了）
+          const audioOrdinal =
+            Number.isFinite(audioMapRaw) && audioMapRaw >= 0 ? Math.floor(audioMapRaw) : undefined;
+          const fallbackAudio = await _shouldFallbackCopyAudio(req.dbVideo, resolvedPath, audioOrdinal);
           const subPlan =
             actuallyUseExternalSubtitle
               ? { mapOptions: [], subtitleCodecOptions: [] }
@@ -1036,13 +1136,13 @@ class VideoPlayerController {
           const hasExternalSubs = actuallyUseExternalSubtitle;
           const hasMappedSubs = hasEmbeddedSubs || hasExternalSubs;
           if (!hasMappedSubs) {
-            if (fallbackMovAudio) {
+            if (fallbackAudio) {
               outputOptions.push('-c:v', 'copy', '-c:a', 'aac');
             } else {
               outputOptions.push('-strict', 'unofficial', '-c', 'copy');
             }
           } else {
-            outputOptions.push('-c:v', 'copy', '-c:a', fallbackMovAudio ? 'aac' : 'copy');
+            outputOptions.push('-c:v', 'copy', '-c:a', fallbackAudio ? 'aac' : 'copy');
             outputOptions.push('-strict', 'unofficial');
             if (hasEmbeddedSubs) {
               outputOptions.push(...subPlan.subtitleCodecOptions);
@@ -1059,6 +1159,17 @@ class VideoPlayerController {
             outputOptions.push('-c:s:0', 'mov_text');
           } else if (noSubtitle) {
             outputOptions.unshift('-sn');
+          }
+          // 清晰度缩放与码率控制（-maxrate/-bufsize 压住复杂场景峰值码率）
+          if (scaleFilter) {
+            cmd.videoFilters(scaleFilter);
+          }
+          if (targetBitrate) {
+            cmd.videoBitrate(targetBitrate);
+            const rc = videoQualityUtil.rateControl(targetBitrate);
+            if (rc) {
+              outputOptions.push('-maxrate', rc.maxrate, '-bufsize', rc.bufsize);
+            }
           }
           cmd.videoCodec('libx264').audioCodec('aac').outputOptions(outputOptions);
         }

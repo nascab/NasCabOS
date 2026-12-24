@@ -131,6 +131,14 @@ router.get(
   rawController.getRawFile
 );
 
+// 可选清晰度档位表
+router.get(
+  '/qualities',
+  authenticateJWT,
+  requirePermission(['download', 'view'], { from: 'query.filePath' }),
+  videoPlayerController.listQualities
+);
+
 // Check info
 router.get(
   '/info',

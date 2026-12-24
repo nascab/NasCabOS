@@ -409,6 +409,9 @@ class _AppVideoDetailActionsSectionState
       widget.ctrl.indexId,
       openSkipStartSec: form.startSeconds,
       openSkipEndSec: form.endSeconds,
+      // 片头、片尾时长都清空时顺带清掉「片尾开始秒」；否则保持不变
+      openSkipOutroStartSec:
+          form.startSeconds == 0 && form.endSeconds == 0 ? 0 : null,
       showLoading: true,
     );
     if (!res.success) {

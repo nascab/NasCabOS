@@ -365,7 +365,23 @@ class AuthService {
    */
   async getUserProfile({ knexMain }, userId) {
     try {
-      const user = await knexMain('user').where({ id: userId }).select('id', 'username', 'role', 'create_time', 'updated_at').first();
+      // user 表没有 role / updated_at 列（角色字段是 type），查询不存在的列会直接报错
+      const user = await knexMain('user')
+        .where({ id: userId })
+        .select(
+          'id',
+          'username',
+          'phone',
+          'language',
+          'avatar',
+          'user_remark',
+          'type',
+          'is_active',
+          'last_login_ip',
+          'last_login_time',
+          'create_time'
+        )
+        .first();
 
       if (!user) {
         throw new Error('auth.USER_NOT_FOUND');

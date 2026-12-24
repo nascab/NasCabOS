@@ -58,15 +58,21 @@ class VideoDetailApiService extends BaseApiService {
     int indexId, {
     required int openSkipStartSec,
     required int openSkipEndSec,
+    int? openSkipOutroStartSec,
     bool showLoading = false,
   }) {
+    final body = <String, dynamic>{
+      'index_id': indexId,
+      'open_skip_start_sec': openSkipStartSec,
+      'open_skip_end_sec': openSkipEndSec,
+    };
+    // 服务端未收到该字段时会保留已存的片尾开始秒，避免仅编辑片头/片尾时长时误清
+    if (openSkipOutroStartSec != null) {
+      body['open_skip_outro_start_sec'] = openSkipOutroStartSec;
+    }
     return apiPost<Map<String, dynamic>>(
       '/api/video/detail/open_skip/set',
-      body: {
-        'index_id': indexId,
-        'open_skip_start_sec': openSkipStartSec,
-        'open_skip_end_sec': openSkipEndSec,
-      },
+      body: body,
       showLoading: showLoading,
     );
   }

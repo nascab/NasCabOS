@@ -967,6 +967,13 @@ async function startTranscoding(playId, filePath, options = {}) {
       if (options.bitrate) {
         command.videoBitrate(options.bitrate);
       }
+      // 清晰度档位带来的峰值码率约束（见 utils/videoQualityUtil）
+      if (options.maxrate || options.bufsize) {
+        const rcOptions = [];
+        if (options.maxrate) rcOptions.push('-maxrate', String(options.maxrate));
+        if (options.bufsize) rcOptions.push('-bufsize', String(options.bufsize));
+        command.outputOptions(rcOptions);
+      }
 
       if (needsHdrToSdr) {
         const tonemapLabel = isDolbyVision

@@ -521,7 +521,7 @@ class VideoDetailService {
     this.knexVideo = knexVideo;
   }
 
-  async setOpenSkip({ indexId, openSkipStartSec, openSkipEndSec }) {
+  async setOpenSkip({ indexId, openSkipStartSec, openSkipEndSec, openSkipOutroStartSec }) {
     const id = Number(indexId || 0) || 0;
     if (!id) {
       const err = new Error('common.PARAM_ERROR');
@@ -553,16 +553,38 @@ class VideoDetailService {
       throw err;
     }
 
+    // 客户端既有约定（Flutter / 鸿蒙 / TV 播放器）：
+    //   open_skip_start_sec = 片头跳过秒数（从 0 跳到该秒数）
+    //   open_skip_end_sec   = 片尾跳过秒数（距结尾的时长，播放器按 总时长 - 该值 计算片尾起点）
+    //   open_skip_outro_start_sec = 片尾开始秒（绝对位置，0 表示未设置）
     const safeStart = _normalizeNonNegativeInt(openSkipStartSec);
     const safeEnd = _normalizeNonNegativeInt(openSkipEndSec);
+    const durationSec = _normalizeNonNegativeInt(row && row.duration);
+
+    // 片尾开始秒为可选参数：未传时保留库里已有值（老客户端只改片头/片尾时长时不会误清），
+    // 传 0 表示清空。合法要求晚于片头且不超出视频时长，不合法时清空而不是夹紧——
+    // 夹紧会留下用户没设过的区间，下次播放莫名冒出跳过按钮，比没有更难排查。
+    const outroProvided = !(openSkipOutroStartSec === undefined || openSkipOutroStartSec === null);
+    const isOutroValid = v => v > 0 && v > safeStart + 1 && (durationSec <= 0 || v < durationSec);
+    const storedOutro = _normalizeNonNegativeInt(row && row.open_skip_outro_start_sec);
+    const requestedOutro = outroProvided ? _normalizeNonNegativeInt(openSkipOutroStartSec) : storedOutro;
+    const finalOutro = isOutroValid(requestedOutro) ? requestedOutro : 0;
+
+    const updatePayload = {
+      open_skip_start_sec: safeStart,
+      open_skip_end_sec: safeEnd,
+    };
+    // 未传片尾时不写该列：剧集/季是批量更新，写入锚点行的值会覆盖各分集自己的片尾
+    if (outroProvided) {
+      updatePayload.open_skip_outro_start_sec = finalOutro;
+    }
 
     await this.knexVideo.transaction(async trx => {
-      await trx('video_index')
-        .whereIn('id', safeTargetIds)
-        .update({
-          open_skip_start_sec: safeStart,
-          open_skip_end_sec: safeEnd,
-        });
+      await trx('video_index').whereIn('id', safeTargetIds).update(updatePayload);
+      // 保留的旧片尾若与新片头冲突或越界，只清空锚点行（其余行保持原样）
+      if (!outroProvided && storedOutro > 0 && finalOutro === 0) {
+        await trx('video_index').where({ id }).update({ open_skip_outro_start_sec: 0 });
+      }
     });
 
     const updated = await this.knexVideo('video_index')
@@ -573,6 +595,12 @@ class VideoDetailService {
     return {
       updated_count: safeTargetIds.length,
       media_type: item.media_type,
+      // 落库后的实际值：前端应按此刷新界面（不合法时服务端清空而不是夹紧）
+      open_skip: {
+        start_sec: safeStart,
+        end_sec: safeEnd,
+        outro_start_sec: finalOutro,
+      },
       item: _normalizeIndexRow(updated || row),
     };
   }

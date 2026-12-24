@@ -117,12 +117,16 @@ class VideoDetailController {
       const indexId = Number(body.index_id ?? body.indexId ?? 0) || 0;
       const openSkipStartSec = body.open_skip_start_sec ?? body.openSkipStartSec ?? 0;
       const openSkipEndSec = body.open_skip_end_sec ?? body.openSkipEndSec ?? 0;
+      // 片尾开始秒：可选。未传时保留库里已有值，避免老客户端（只编辑片头/片尾时长）把它清掉；
+      // 传 0 表示清空。
+      const openSkipOutroStartSec = body.open_skip_outro_start_sec ?? body.openSkipOutroStartSec;
 
       const service = new VideoDetailService(req.dbVideo);
       const data = await service.setOpenSkip({
         indexId,
         openSkipStartSec,
         openSkipEndSec,
+        openSkipOutroStartSec,
       });
       return ResponseUtil.success(req, res, data, 'common.SUCCESS', 200);
     } catch (e) {

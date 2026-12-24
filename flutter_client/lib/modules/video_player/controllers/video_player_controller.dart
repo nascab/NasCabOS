@@ -145,6 +145,9 @@ class PlayerController extends GetxController with WindowListener {
   Worker? _autoSkipWorker;
   int _openSkipStartSeconds = 0;
   int _openSkipEndSeconds = 0;
+
+  /// 片尾开始秒（绝对位置，0=未设置）；仅在未设「片尾时长」时作为片尾起点
+  int _openSkipOutroStartSeconds = 0;
   bool _didApplyResumeForCurrentSource = false;
   bool _skipIntroConsumed = false;
   bool _skipOutroConsumed = false;
