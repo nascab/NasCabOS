@@ -126,6 +126,21 @@ npm i
 npm start
 ```
 
+**Server (headless, no desktop UI)**
+
+On machines without a desktop environment (headless servers, VMs, container-like hosts), run the backend with plain Node.js instead of Electron — no window, tray or auto-update is started:
+
+```bash
+npm run start:headless   # equivalent to: node src/main_nascab_os.js
+```
+
+- Native modules must match your Node.js ABI (Node.js 22 is recommended). If dependencies were installed for Electron, rebuild them for Node.js before running headless.
+- `NODE_ENV` defaults to `production` in headless mode; set it explicitly to override.
+- **Data directory** (databases, cache): set `NASCAB_DATA_DIR` (the legacy `userDataFolder` variable is still honoured). When unset, the platform default is used — Linux `$XDG_DATA_HOME/nascab` or `~/.local/share/nascab`, macOS `~/Library/Application Support/NasCabOS`, Windows `%APPDATA%/NasCabOS`. If a legacy `<cwd>/data/database` directory exists it keeps being used and a warning is printed, so upgrades do not look like data loss. Always point `NASCAB_DATA_DIR` to a directory outside the code tree.
+- **Log directory**: `NASCAB_LOG_DIR`, defaults to `<data directory>/logs`.
+- **Admin credentials**: on start, the current super admin username and password are written in plain text to `<data directory>/nascabos_admin_account` (mode `0600`, rewritten on every start). Change the password right after the first login.
+- The web client is served from `electron_server/web/main`, see the Web section below.
+
 **Client**
 
 ```bash

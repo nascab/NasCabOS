@@ -126,6 +126,21 @@ npm i
 npm start
 ```
 
+**服务端（无头模式，不启动桌面界面）**
+
+在没有桌面环境的机器上（无头服务器、虚拟机、类容器环境），可以不使用 Electron、直接用 Node.js 运行后端服务，此时不会启动窗口、托盘和自动更新：
+
+```bash
+npm run start:headless   # 等价于：node src/main_nascab_os.js
+```
+
+- 原生模块需要与当前 Node.js 的 ABI 匹配（推荐 Node.js 22）。如果依赖是按 Electron 编译安装的，请先为 Node.js 重新编译再以无头模式运行。
+- 无头模式下 `NODE_ENV` 默认取 `production`，可用环境变量显式覆盖。
+- **数据目录**（数据库、缓存等）：使用环境变量 `NASCAB_DATA_DIR`（仍兼容旧变量 `userDataFolder`）。未设置时使用平台默认目录 —— Linux 为 `$XDG_DATA_HOME/nascab` 或 `~/.local/share/nascab`，macOS 为 `~/Library/Application Support/NasCabOS`，Windows 为 `%APPDATA%/NasCabOS`。如果存在旧版默认目录 `<cwd>/data/database`，会继续沿用并打印告警，避免升级后看起来像「数据丢失」。建议始终把 `NASCAB_DATA_DIR` 指向代码目录之外的独立目录。
+- **日志目录**：使用环境变量 `NASCAB_LOG_DIR`，未设置时为 `<数据目录>/logs`。
+- **管理员凭据**：启动时会把当前超级管理员的用户名和密码以明文写入 `<数据目录>/nascabos_admin_account`（权限 `0600`，每次启动都会覆盖）。首次登录后请立即修改密码。
+- 网页端静态资源由 `electron_server/web/main` 提供，参见下方「网页端」。
+
 **客户端**
 
 ```bash

@@ -116,7 +116,10 @@ module.exports = {
         if ((info && info.isInitialAdmin && info.username && info.password)) {
           Logger.info(`Default admin in use; change soon. \nusername:${info.username} \npassword:${info.password}`);
         } 
-        await this.writeLinuxHeadlessAdminAccountFileIfNeeded();
+        const adminAccountFile = await this.writeHeadlessAdminAccountFileIfNeeded();
+        if (adminAccountFile) {
+          Logger.info(`Headless admin account file: ${adminAccountFile}`);
+        }
       } catch {}
     }, 10000);
 

@@ -6,6 +6,7 @@
   "isDocker": false,
   "scripts": {
     "start": "electron .",
+    "start:headless": "node src/main_nascab_os.js",
     "rebuild": "npx @electron/rebuild",
     "postinstall": "npx @electron/rebuild",
     "format": "prettier --write .",

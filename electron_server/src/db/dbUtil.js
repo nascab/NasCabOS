@@ -9,8 +9,8 @@ const config = require('../config/config');
  * 主进程用 子进程如果只需要操作某一个数据库 可以直接使用knexUtil
  * 每次添加新的表操作文件 要扩展tableFileNameList列表，以确保初始化时创建所有表
  */
-//数据库根目录
-const dbFolder = process.env.PATH_DATABASE ? path.resolve(process.env.PATH_DATABASE) : path.join(__dirname, '../../database/');
+//数据库根目录（默认跟随用户数据目录，避免落在代码/程序目录内）
+const dbFolder = process.env.PATH_DATABASE ? path.resolve(process.env.PATH_DATABASE) : config.getDatabasePath();
 // 静态全局变量 - 常用数据库路径配置
 const DB_PATHS = {
   MAIN_DB: path.join(dbFolder, 'nascab_main.db'), // 主数据库路径

@@ -8,11 +8,6 @@ const tableUser = require('../db/table/tableUser');
 const jwtUtil = require('../utils/jwtUtil');
 const config = require('../config/config');
 
-let packageJson = {};
-try {
-  packageJson = require(path.join(__dirname, '../../package.json'));
-} catch (_) {}
-
 function generateCredential(length = 6) {
   const chars = 'abcdefghijklmnopqrstuvwxyz0123456789';
   const bytes = crypto.randomBytes(length);
@@ -78,30 +73,22 @@ module.exports = {
   },
 
   /**
-   * Linux 无界面（无 Electron app）时，将 super_admin 解密后的用户名与密码明文写入
-   * getUserDataPath()/nascabos_admin_account。
-   * 默认跳过「仍为初始随机管理员」(is_initial_admin=1)，避免落盘；Docker 镜像需可读卷取密，故 isDocker 时仍写入。
+   * 无头（headless，无 Electron）运行时，将 super_admin 解密后的用户名与密码明文写入
+   * getUserDataPath()/nascabos_admin_account（0600）。
+   * 只要处于无头模式就写入（不再区分是否 Docker、是否仍是初始随机管理员），便于部署方获取当前凭据。
    */
-  async writeLinuxHeadlessAdminAccountFileIfNeeded() {
+  async writeHeadlessAdminAccountFileIfNeeded() {
     try {
-      if (process.platform !== 'linux') return;
-      let electronApp;
-      try {
-        electronApp = require('electron').app;
-      } catch (e) {}
-      if (electronApp) return;
-
-      const isInitialFlag = await tableConfig.getConfigByKey(tableConfig.KEY_IS_INITIAL_ADMIN, 0);
-      if (isInitialFlag === '1' && !packageJson.isDocker) return;
+      if (!config.isHeadless) return null;
 
       const knexMain = knexUtil.getInstance(dbUtil.DB_PATHS.MAIN_DB);
       const row = await knexMain('user').where({ type: tableUser.TYPE_SUPER_ADMIN }).first();
-      if (!row || !row.username) return;
+      if (!row || !row.username) return null;
 
       const password = jwtUtil.isEncryptedPassword(row.password)
         ? jwtUtil.decryptPassword(row.password)
         : jwtUtil.decodeClientPassword(row.password);
-      if (!password) return;
+      if (!password) return null;
 
       const userDataDir = config.getUserDataPath();
       try {
@@ -109,9 +96,15 @@ module.exports = {
       } catch (e) {}
       const filePath = path.join(userDataDir, 'nascabos_admin_account');
       const content = `username:${row.username} password:${password}`;
+      // 先删除旧文件再写入，确保已存在文件的权限同样收敛为 0600
+      try {
+        fs.rmSync(filePath, { force: true });
+      } catch (e) {}
       fs.writeFileSync(filePath, content, { encoding: 'utf8', mode: 0o600 });
+      return filePath;
     } catch (e) {
       // 忽略：无界面启动不应因写备忘文件失败而中断
+      return null;
     }
   },
 };

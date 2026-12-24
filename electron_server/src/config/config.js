@@ -110,12 +110,51 @@ function getFoliateRootPath() {
 }
 
 /**
- * 非 Electron 环境下的默认用户数据目录（Worker / Docker / 纯 Node）
+ * 判断 target 是否位于 parent 目录内（含相等）
+ */
+function isPathInside(target, parent) {
+  const rel = path.relative(path.resolve(parent), path.resolve(target));
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+const warnedCodeTreePaths = new Set();
+/**
+ * 运行期数据落在代码/程序目录内时给出一次告警，避免升级覆盖导致数据丢失
+ */
+function warnIfInCodeTree(dir, label) {
+  const resolved = path.resolve(String(dir || ''));
+  const key = `${label}:${resolved}`;
+  if (warnedCodeTreePaths.has(key)) return;
+  const codeRoot = path.resolve(__dirname, '../..');
+  if (!isPathInside(resolved, codeRoot)) return;
+  warnedCodeTreePaths.add(key);
+  console.warn(
+    `----------[警告] ${label}位于程序/代码目录内 (${resolved})，升级或重新拉取代码时可能丢失数据，建议通过环境变量指定独立目录 ----------`
+  );
+}
+
+/**
+ * 无头（纯 Node / 非 Electron）模式的平台默认数据目录
+ */
+function getPlatformDefaultDataDir() {
+  const platform = os.platform();
+  if (platform === 'win32') {
+    const base = process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming');
+    return path.join(base, 'NasCabOS');
+  }
+  if (platform === 'darwin') {
+    return path.join(os.homedir(), 'Library', 'Application Support', 'NasCabOS');
+  }
+  const xdgDataHome = process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share');
+  return path.join(xdgDataHome, 'nascab');
+}
+
+let cachedDefaultDataDir = null;
+/**
+ * 非 Electron 环境下的默认用户数据目录（Worker / Docker / 纯 Node 无头模式）
  */
 function getDefaultNonElectronUserDataPath() {
-  if (process.env['userDataFolder']) {
-    return process.env['userDataFolder'];
-  }
+  if (cachedDefaultDataDir) return cachedDefaultDataDir;
   // Docker 镜像内不能使用项目工作目录下的 data，改用根目录下的 /nascabos_data（便于挂载卷）
   if (packageJson.isDocker && os.platform() === 'linux') {
     const folder = path.join('/', 'nascabos_data');
@@ -125,26 +164,62 @@ function getDefaultNonElectronUserDataPath() {
       console.warn('----------Create /nascabos_data Failed: ' + (err && err.message) + ' ----------');
     }
     console.log('----------Docker  userDataFolder : ' + folder + ' ----------');
+    cachedDefaultDataDir = folder;
     return folder;
   }
-  const folder = path.join(process.cwd(), 'data');
-  console.log('----------Not set userDataFolder, use default directory: ' + folder + ' ----------');
+  // 兼容旧版无头模式默认的 <cwd>/data：已有数据库时继续沿用，避免升级后出现"数据丢失"
+  const legacyFolder = path.join(process.cwd(), 'data');
+  if (fs.existsSync(path.join(legacyFolder, 'database'))) {
+    console.warn(
+      `----------[警告] 检测到旧版默认数据目录 ${legacyFolder}，将继续沿用；建议迁移到 ${getPlatformDefaultDataDir()} 或通过 NASCAB_DATA_DIR 指定 ----------`
+    );
+    cachedDefaultDataDir = legacyFolder;
+    return legacyFolder;
+  }
+  const folder = getPlatformDefaultDataDir();
+  console.log('----------Headless mode userDataFolder: ' + folder + ' ----------');
+  cachedDefaultDataDir = folder;
   return folder;
 }
 
 /**
- * 获取用户数据目录 如果 app 不存在则返回程序当前目录
+ * 是否可以从 Electron app 获取系统路径
+ * 注意：worker_threads / ELECTRON_RUN_AS_NODE 等场景下 process.versions.electron 存在但 app 不可用，
+ * 此时 isElectronAvailable 仍可能为 true，因此必须同时校验 app.getPath
+ */
+function hasElectronAppPath() {
+  return !!(isElectronAvailable && app && typeof app.getPath === 'function');
+}
+
+/**
+ * 获取用户数据目录
+ * 优先级：环境变量 NASCAB_DATA_DIR / userDataFolder > Electron userData > 无头模式平台默认目录
  */
 function getUserDataPath() {
-  if (process.env['userDataFolder']) {
-    return process.env['userDataFolder'];
+  const envFolder = process.env['NASCAB_DATA_DIR'] || process.env['userDataFolder'];
+  if (envFolder) {
+    warnIfInCodeTree(envFolder, '数据目录');
+    return envFolder;
   }
-  if (isElectronAvailable && app && typeof app.getPath === 'function') {
+  if (hasElectronAppPath()) {
     // Electron 环境
     return app.getPath('userData');
-  } else {
-    return getDefaultNonElectronUserDataPath();
   }
+  const folder = getDefaultNonElectronUserDataPath();
+  warnIfInCodeTree(folder, '数据目录');
+  return folder;
+}
+
+/**
+ * 获取日志目录：环境变量 NASCAB_LOG_DIR > 数据目录/logs
+ */
+function getLogPath() {
+  const envFolder = process.env['NASCAB_LOG_DIR'];
+  if (envFolder) {
+    warnIfInCodeTree(envFolder, '日志目录');
+    return envFolder;
+  }
+  return path.join(getUserDataPath(), 'logs');
 }
 
 /** 远程资源下载已停用：onnx 模型与 sftpgo/rclone 等 libs 均打包在应用中 */
@@ -352,6 +427,9 @@ const config = {
   getDatabasePath: getDatabasePath, //数据库目录
   getCachePath: getCachePath, //缓存目录
   getUserDataPath: getUserDataPath, //用户数据目录
+  getLogPath: getLogPath, //日志目录
+  isHeadless: !hasElectronAppPath(), //是否为无头（纯 Node / 无可用 Electron app）运行模式
+  isDocker: !!packageJson.isDocker, //是否为 Docker 镜像运行（仅镜像特有的默认值使用）
   shouldUseRemoteAssets: shouldUseRemoteAssets,
   getRemoteAssetsManifestUrl: getRemoteAssetsManifestUrl,
   getTinyCachePath: getTinyCachePath, //缩略图缓存目录
@@ -382,7 +460,7 @@ const config = {
     level: process.env.LOG_LEVEL || 'info',
     file: {
       enabled: true, //是否启用文件输出
-      path: path.join(getRootPath(), 'logs'),
+      path: getLogPath(),
     },
   },
 

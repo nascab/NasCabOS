@@ -1,8 +1,13 @@
 'use strict';
+// 无头（纯 Node / 非 Electron）模式默认按生产环境运行，可用 NODE_ENV 显式覆盖
+if (!process.versions.electron && process.env.NODE_ENV === undefined) {
+  process.env.NODE_ENV = 'production';
+}
 let app, shell, ipcMain;
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const config = require('./config/config');
 const initUtil = require('./initUtil');
 const Logger = require('./utils/logger');
 const tableConfig = require('./db/table/tableConfig');
@@ -30,11 +35,11 @@ try {
     app.commandLine.appendSwitch('use-angle', 'swiftshader');
   }
 } catch (err) {
-  // Docker/无界面模式：未安装 electron，仅运行后端服务
-  Logger.info('Clientless service mode (Docker / no Electron)');
+  // 无头模式：未安装 electron，仅运行后端服务
+  Logger.info('Clientless service mode (headless / no Electron)');
 }
 console.log('process.env.NODE_ENV', process.env.NODE_ENV);
-/** 是否为 Electron 环境（桌面应用）；false 表示 Docker/无界面模式，不做窗口、托盘、检查更新等 */
+/** 是否为 Electron 环境（桌面应用）；false 表示无头（headless）模式，不做窗口、托盘、检查更新等 */
 const isElectronAvailable = !!(app && shell && ipcMain);
 let mainWindow;
 
@@ -214,7 +219,13 @@ function main() {
     return;
   }
 
-  // ---------- Docker/无界面模式：仅启动后端服务，不做窗口/托盘/检查更新 ----------
+  // ---------- 无头（headless）模式：仅启动后端服务，不做窗口/托盘/检查更新 ----------
+  Logger.info('Running in headless server mode', {
+    node: process.version,
+    dataDir: config.getUserDataPath(),
+    logDir: config.logging.file.path,
+  });
+
   process.on('SIGTERM', async () => {
     try {
       await singletonWorkerManager.gracefulShutdown();
@@ -238,7 +249,7 @@ function main() {
   });
 
   initUtil.init().catch(err => {
-    Logger.error('Docker mode init failed', err);
+    Logger.error('Headless mode init failed', err);
     process.exit(1);
   });
 }
