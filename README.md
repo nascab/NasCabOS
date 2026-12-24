@@ -134,7 +134,23 @@ On machines without a desktop environment (headless servers, VMs, container-like
 npm run start:headless   # equivalent to: node src/main_nascab_os.js
 ```
 
-- Native modules must match your Node.js ABI (Node.js 22 is recommended). If dependencies were installed for Electron, rebuild them for Node.js before running headless.
+`npm i` runs `postinstall` (`npx @electron/rebuild`), which rebuilds native modules for the Electron ABI. Headless mode runs on plain Node.js, so native modules must be rebuilt for the Node.js ABI:
+
+```bash
+cd electron_server
+
+# 1. Install dependencies without running any install script (skips the Electron rebuild)
+npm ci --ignore-scripts
+
+# 2. Re-run the install scripts of native modules against the current Node.js
+npm rebuild
+```
+
+- Native modules in use: `better-sqlite3`, `bcrypt`, `node-pty`, `nodejieba`, `sharp`, `onnxruntime-node`, `node-datachannel`. Step 2 downloads a prebuilt binary when one is available and compiles from source otherwise.
+- Node.js 22 is recommended. Check the ABI with `node -p process.versions.modules`, and run `npm rebuild` again after changing the Node.js major version.
+- Compiling from source needs a toolchain: `xcode-select --install` on macOS, `build-essential` and `python3` on Debian/Ubuntu. To force a source build for one module, use `npm rebuild better-sqlite3 --build-from-source`. `nodejieba` ships its own `node-pre-gyp` script, so run `npx @mapbox/node-pre-gyp install --fallback-to-build` inside `node_modules/nodejieba` when its prebuilt binary does not match your system (for example an older glibc).
+- Verify (this really loads the native bindings — a plain `require()` can succeed even when the ABI mismatches, because `better-sqlite3` loads its binding lazily): `node -e "new (require('better-sqlite3'))(':memory:').close();require('bcrypt');require('node-pty');require('nodejieba');require('sharp');require('onnxruntime-node');require('node-datachannel');console.log('native modules ok')"`
+- `npm run rebuild` and `npm run rebuild-sqlite` target Electron — do not use them for headless. Desktop and headless builds overwrite each other, so rebuild again after switching modes.
 - `NODE_ENV` defaults to `production` in headless mode; set it explicitly to override.
 - **Data directory** (databases, cache): set `NASCAB_DATA_DIR` (the legacy `userDataFolder` variable is still honoured). When unset, the platform default is used — Linux `$XDG_DATA_HOME/nascab` or `~/.local/share/nascab`, macOS `~/Library/Application Support/NasCabOS`, Windows `%APPDATA%/NasCabOS`. If a legacy `<cwd>/data/database` directory exists it keeps being used and a warning is printed, so upgrades do not look like data loss. Always point `NASCAB_DATA_DIR` to a directory outside the code tree.
 - **Log directory**: `NASCAB_LOG_DIR`, defaults to `<data directory>/logs`.

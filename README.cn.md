@@ -134,7 +134,23 @@ npm start
 npm run start:headless   # 等价于：node src/main_nascab_os.js
 ```
 
-- 原生模块需要与当前 Node.js 的 ABI 匹配（推荐 Node.js 22）。如果依赖是按 Electron 编译安装的，请先为 Node.js 重新编译再以无头模式运行。
+`npm i` 会执行 `postinstall`（`npx @electron/rebuild`），把原生模块按 Electron 的 ABI 重新编译。无头模式使用纯 Node.js 运行，因此原生模块必须按当前 Node.js 的 ABI 重新编译：
+
+```bash
+cd electron_server
+
+# 1. 安装依赖，跳过所有安装脚本（避免按 Electron ABI 重编）
+npm ci --ignore-scripts
+
+# 2. 按当前 Node.js 重新执行原生模块的安装脚本
+npm rebuild
+```
+
+- 涉及的原生模块：`better-sqlite3`、`bcrypt`、`node-pty`、`nodejieba`、`sharp`、`onnxruntime-node`、`node-datachannel`。第 2 步会优先下载预编译产物，没有可用产物时从源码编译。
+- 推荐 Node.js 22。可用 `node -p process.versions.modules` 查看 ABI；更换 Node.js 大版本后需要重新执行 `npm rebuild`。
+- 从源码编译需要工具链：macOS 执行 `xcode-select --install`，Debian/Ubuntu 安装 `build-essential` 与 `python3`。如需强制某个模块从源码编译，使用 `npm rebuild better-sqlite3 --build-from-source`；`nodejieba` 使用自带的 `node-pre-gyp` 脚本，当它的预编译产物与系统不匹配（例如 glibc 版本偏低）时，在 `node_modules/nodejieba` 目录下执行 `npx @mapbox/node-pre-gyp install --fallback-to-build`。
+- 验证（会真正加载原生绑定 —— 只 `require()` 可能在 ABI 不匹配时仍然通过，因为 `better-sqlite3` 是延迟加载绑定的）：`node -e "new (require('better-sqlite3'))(':memory:').close();require('bcrypt');require('node-pty');require('nodejieba');require('sharp');require('onnxruntime-node');require('node-datachannel');console.log('native modules ok')"`
+- `npm run rebuild` 与 `npm run rebuild-sqlite` 是给 Electron 用的，无头模式不要执行。桌面模式与无头模式的编译产物会互相覆盖，切换运行模式后需要重新编译。
 - 无头模式下 `NODE_ENV` 默认取 `production`，可用环境变量显式覆盖。
 - **数据目录**（数据库、缓存等）：使用环境变量 `NASCAB_DATA_DIR`（仍兼容旧变量 `userDataFolder`）。未设置时使用平台默认目录 —— Linux 为 `$XDG_DATA_HOME/nascab` 或 `~/.local/share/nascab`，macOS 为 `~/Library/Application Support/NasCabOS`，Windows 为 `%APPDATA%/NasCabOS`。如果存在旧版默认目录 `<cwd>/data/database`，会继续沿用并打印告警，避免升级后看起来像「数据丢失」。建议始终把 `NASCAB_DATA_DIR` 指向代码目录之外的独立目录。
 - **日志目录**：使用环境变量 `NASCAB_LOG_DIR`，未设置时为 `<数据目录>/logs`。
