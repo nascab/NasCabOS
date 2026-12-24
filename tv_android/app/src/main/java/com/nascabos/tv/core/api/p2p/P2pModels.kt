@@ -13,6 +13,7 @@ data class P2pApiStreamResponse(
     val headers: Map<String, String>,
     val stream: Flow<ByteArray>,
     val cancel: () -> Unit,
+    val requestId: String = "",
 )
 
 enum class P2pRtcChannel {

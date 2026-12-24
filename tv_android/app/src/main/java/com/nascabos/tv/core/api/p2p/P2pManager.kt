@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
@@ -24,6 +25,7 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -107,6 +109,22 @@ class P2pManager(
     /** 请求引用计数锁：用于连接切换前确认旧 RTC 已排空（无在途请求），并原子切换 rtc 字段。 */
     private val trafficLock = Any()
     private var inFlightRequests: Int = 0
+
+    // Only applies to the RTC connection on which the video channel timed out.
+    @Volatile
+    private var videoApiFallback: Pair<P2pRtcClient, Long>? = null
+
+    // 关键流程日志不依赖 debuggable：用于定位 P2P 无法连接问题（logcat 过滤 P2pManager/P2P|）
+    private fun logKey(msg: String) {
+        Log.i("P2pManager", "P2P|$msg")
+    }
+
+    private fun logKeyError(msg: String, e: Throwable? = null) {
+        if (e != null) Log.e("P2pManager", "P2P|$msg err=$e", e) else Log.e("P2pManager", "P2P|$msg")
+    }
+
+    private fun maskPair(code: String): String =
+        if (code.length <= 2) "*".repeat(code.length) else code.take(1) + "***" + code.takeLast(1)
 
     @Volatile
     private var prewarmIceServers: List<Map<String, Any?>>? = null
@@ -227,6 +245,11 @@ class P2pManager(
         val serverEpochAtStart: Int
         val cancelEpochAtStart: Int
         val storedPairAtStart: String
+        logKey(
+            "connect start pair='${maskPair(trimmed)}' pref=$preference userInitiated=$userInitiated " +
+                "ready=$isReady nonP2pAbandoned=$nonP2pAbandoned intent=${connectIntentSeq.get()} " +
+                "serverEpoch=${serverEpoch.get()} cancelEpoch=${connectCancelEpoch.get()}",
+        )
         if (userInitiated) {
             // 显式建连意图：重新允许 P2P，并让之前延后的放弃清理任务失效
             nonP2pAbandoned = false
@@ -250,6 +273,13 @@ class P2pManager(
         return connectMutex.withLock {
             // 等待锁期间可能已切换直连/断开/更换服务器：锁内再次校验意图代次与取消令牌
             if (isIntentInvalid(trimmed, intentAtStart, serverEpochAtStart, cancelEpochAtStart, storedPairAtStart, userInitiated)) {
+                logKey(
+                    "connect aborted inside lock userInitiated=$userInitiated nonP2pAbandoned=$nonP2pAbandoned " +
+                        "intent=${connectIntentSeq.get()} (start=$intentAtStart) " +
+                        "serverEpoch=${serverEpoch.get()} (start=$serverEpochAtStart) " +
+                        "cancelEpoch=${connectCancelEpoch.get()} (start=$cancelEpochAtStart) " +
+                        "pairNow='${maskPair(pairCode.trim())}' (start='${maskPair(storedPairAtStart)}')",
+                )
                 if (userInitiated) throw ConnectCancelledException()
                 return@withLock -1
             }
@@ -369,6 +399,7 @@ class P2pManager(
             rtc?.isHealthy() == true
         ) {
             // 复用已有连接：本次操作没有创建新资源，所有权标识返回 0
+            logKey("connect reuse existing connId=$activeConnectionId transport=$transportKind actual=$activeIcePreference")
             return 0
         }
 
@@ -384,6 +415,7 @@ class P2pManager(
         pairCode = trimmed
 
         try {
+            logKey("connect locked start pair='${maskPair(trimmed)}' pref=$preference requested=$requestedPreference allowRelayFallback=$allowRelayFallback")
             cleanup(disableReconnect = false)
 
             val created = try {
@@ -391,10 +423,12 @@ class P2pManager(
             } catch (e: CancellationException) {
                 if (!currentCoroutineContext().isActive) throw e
                 val err = IllegalStateException("p2p_session_create_timeout")
+                logKeyError("createSession timeout", e)
                 finishConnectFailure(err)
                 throw err
             } catch (e: Exception) {
                 ensureNotCancelled(epoch)
+                logKeyError("createSession failed", e)
                 finishConnectFailure(e)
                 throw e
             }
@@ -403,9 +437,11 @@ class P2pManager(
             val sid = created.sessionId
             if (wsUrl.isBlank() || sid.isBlank()) {
                 val err = IllegalStateException("pair_session_invalid")
+                logKeyError("createSession invalid response wsUrlEmpty=${wsUrl.isBlank()} sidEmpty=${sid.isBlank()}")
                 finishConnectFailure(err)
                 throw err
             }
+            logKey("createSession ok wsHost=${runCatching { android.net.Uri.parse(wsUrl).host }.getOrNull()} sidLen=${sid.length} iceCount=${created.iceServers.size}")
 
             sessionId = sid
             isReady = false
@@ -425,7 +461,9 @@ class P2pManager(
             prewarmIceMatched = false
             prewarmAborted = false
 
+            logKey("openWs prewarmIceCount=${prewarmIce?.size ?: -1} policy=$policy")
             val socket = openWs(wsUrl, readyDeferred)
+            logKey("openWs requested wsSeq=$wsSeq")
             startHeartbeat()
 
             var prewarmClient: P2pRtcClient? = null
@@ -451,7 +489,8 @@ class P2pManager(
                     prewarmStart = scope.async {
                         runCatching { client.start(wantedChannels = MAIN_CHANNELS, readySignal = readyDeferred) }
                     }
-                } catch (_: Exception) {
+                } catch (e: Exception) {
+                    logKeyError("prewarm RTC init failed, fallback to post-ready connect", e)
                     prewarmIceServers = null
                     prewarmIceMatched = false
                     if (rtc === prewarmClient) rtc = null
@@ -462,17 +501,24 @@ class P2pManager(
             }
 
             try {
+                logKey("wait session:ready seq=$wsSeq prewarm=$prewarmIceMatched")
                 withTimeout(20_000) { readyDeferred.await() }
+                logKey("session:ready received seq=$wsSeq prewarmMatched=$prewarmIceMatched iceCount=${iceServers.size}")
             } catch (e: Exception) {
                 // 外部取消（协程被取消）：交给外层 CancellationException 清理，不调度重连
                 if (e is CancellationException) {
-                    if (!currentCoroutineContext().isActive) throw e
+                    if (!currentCoroutineContext().isActive) {
+                        logKey("wait session:ready coroutine cancelled")
+                        throw e
+                    }
                     // 内部 withTimeout 超时：转成普通异常，避免被外层/调用方当作协程取消处理
                     val err = IllegalStateException("p2p_ws_ready_timeout")
+                    logKeyError("wait session:ready timeout seq=$wsSeq", e)
                     ensureNotCancelled(epoch)
                     finishConnectFailure(err)
                     throw err
                 }
+                logKeyError("wait session:ready failed seq=$wsSeq", e)
                 ensureNotCancelled(epoch)
                 finishConnectFailure(e)
                 throw e
@@ -481,6 +527,7 @@ class P2pManager(
             ensureNotCancelled(epoch)
 
             val usePrewarm = prewarmClient != null && prewarmStart != null && prewarmIceMatched && !prewarmAborted
+            logKey("rtc start usePrewarm=$usePrewarm prewarmClient=${prewarmClient != null} aborted=$prewarmAborted")
             try {
                 if (usePrewarm) {
                     relayAddress = extractTurnServerAddress(iceServers)
@@ -510,10 +557,13 @@ class P2pManager(
                     rtc = client
                     withTimeout(10_000) { client.start(wantedChannels = MAIN_CHANNELS) }
                 }
+                logKey("rtc start success transportPending=true iceCount=${iceServers.size}")
             } catch (e: ConnectCancelledException) {
+                logKey("rtc start cancelled by ConnectCancelledException")
                 throw e
             } catch (e: Exception) {
                 if (e is CancellationException && !currentCoroutineContext().isActive) throw e
+                logKeyError("rtc start failed pref=$icePreference allowRelayFallback=$allowRelayFallback", e)
                 prewarmStart?.cancel()
                 lastConnectError = e
                 ensureNotCancelled(epoch)
@@ -524,6 +574,7 @@ class P2pManager(
                     icePreference = P2pIcePreference.RelayOnly
                     transportKind = P2pTransportKind.Relay
                     relayAddress = ""
+                    logKey("auto connect failed, fallback RelayOnly pair='${maskPair(trimmed)}'")
                     return connectByPairCodeLocked(
                         code = trimmed,
                         preference = P2pIcePreference.RelayOnly,
@@ -544,6 +595,10 @@ class P2pManager(
             lastConnectError = null
             prewarmIceServers = null
             startAutoSwitchMonitor()
+            logKey(
+                "connect success connId=$activeConnectionId pair='${maskPair(trimmed)}' " +
+                    "requested=$requestedIcePreference actual=$activeIcePreference transport=$transportKind iceCount=${iceServers.size}",
+            )
 
             val connectedRtc = rtc
             if (connectedRtc != null) {
@@ -552,6 +607,7 @@ class P2pManager(
             // 本次建连新建的连接所有权标识，供调用方取消时只清理自己创建的资源
             return activeConnectionId
         } catch (e: ConnectCancelledException) {
+            logKey("connect cancelled (ConnectCancelledException), cleaning up")
             prewarmIceServers = null
             cleanup(disableReconnect = true)
             throw e
@@ -561,9 +617,11 @@ class P2pManager(
                 e is TimeoutCancellationException || e.cause is TimeoutCancellationException
             if (isInternalTimeout) {
                 // 调用方 withTimeout 导致的建连超时：保留配对码与重连能力，按网络失败继续重试
+                logKeyError("connect timeout, keep reconnect enabled", e)
                 finishConnectFailure(IllegalStateException("p2p_connect_timeout", e))
             } else {
                 // 结构性取消/主动取消：清理本次连接并停止后台重连
+                logKey("connect cancelled, cleanup disableReconnect=true")
                 cleanup(disableReconnect = true)
             }
             throw e
@@ -576,6 +634,7 @@ class P2pManager(
 
     /** 统一失败收尾：记录错误、清理本次尝试资源并按错误类型调度重连（410 由 scheduleReconnect 内部停止）。 */
     private fun finishConnectFailure(e: Throwable) {
+        logKeyError("connect failure mapped=${formatConnectError(e)}", e)
         lastConnectError = e
         cleanup(disableReconnect = false)
         scheduleReconnect()
@@ -608,6 +667,7 @@ class P2pManager(
                 if (type.isNotEmpty()) break
             }
             if (rtc !== connectedRtc) return@launch
+            logKey("transport detected type='${type.ifEmpty { "unknown" }}'")
             when (type) {
                 "relay" -> {
                     transportKind = P2pTransportKind.Relay
@@ -777,16 +837,112 @@ class P2pManager(
         val ok = ensureConnected(timeoutMs = 15_000)
         if (!ok) throw IllegalStateException("p2p_not_connected")
         val resolved = P2pChannelUtil.resolve(uri)
-        return withP2pClient(resolved.channel) { client ->
-            client.sendRequestStream(
-                channel = resolved.channel,
-                method = method,
-                path = resolved.path,
-                headers = headers,
-                bodyBytes = body,
-                timeoutMs = timeoutMs,
-            )
+        if (resolved.channel == P2pRtcChannel.Video) {
+            // 视频首请求前若直连升级探测在途，短暂等待结果：视频流开始后有在途请求会阻塞升级提交
+            awaitRelayUpgradeBeforeVideo()
         }
+        // Keep the RTC pinned until the response body is consumed or cancelled.
+        val client = synchronized(trafficLock) {
+            val c = rtc ?: throw IllegalStateException("p2p_not_connected")
+            inFlightRequests += 1
+            c
+        }
+        val released = AtomicBoolean(false)
+        fun release() {
+            if (released.compareAndSet(false, true)) {
+                synchronized(trafficLock) {
+                    if (inFlightRequests > 0) inFlightRequests -= 1
+                }
+            }
+        }
+        try {
+            val channelWaitAt = P2pSeekDiagnostics.now()
+            val canFallback = resolved.channel == P2pRtcChannel.Video &&
+                resolved.path.substringBefore('?') == "/api/videoPlayer/rawFile" &&
+                method.uppercase() in setOf("GET", "HEAD") && body.isEmpty()
+            val fallback = videoApiFallback
+            var useApi = canFallback && fallback?.let {
+                it.first === client && SystemClock.elapsedRealtime() < it.second
+            } == true
+            fun markVideoFallback() {
+                videoApiFallback = client to (SystemClock.elapsedRealtime() + 60_000L)
+                useApi = true
+                logKey("video channel unavailable, trying api channel for video")
+            }
+            if (!useApi && resolved.channel != P2pRtcChannel.Api &&
+                !client.waitChannelOpen(resolved.channel, if (canFallback) 3_000 else 15_000)
+            ) {
+                if (canFallback) {
+                    markVideoFallback()
+                } else {
+                    if (resolved.channel == P2pRtcChannel.Video) P2pSeekDiagnostics.log(
+                        "channel_wait_failed channel=video ageMs=${P2pSeekDiagnostics.now() - channelWaitAt}",
+                    )
+                    throw IllegalStateException("p2p_dc_not_open")
+                }
+            }
+            if (resolved.channel == P2pRtcChannel.Video && P2pSeekDiagnostics.now() - channelWaitAt >= 50L) {
+                P2pSeekDiagnostics.log("channel_wait channel=video ageMs=${P2pSeekDiagnostics.now() - channelWaitAt}")
+            }
+            suspend fun requestOn(channel: P2pRtcChannel): P2pApiStreamResponse =
+                client.sendRequestStream(
+                    channel = channel,
+                    method = method,
+                    path = resolved.path,
+                    headers = headers,
+                    bodyBytes = body,
+                    timeoutMs = timeoutMs,
+                    startTimeoutMs = if (canFallback && channel == P2pRtcChannel.Video) 7_000L else 15_000L,
+                )
+            val response = if (useApi) {
+                requestOn(P2pRtcChannel.Api)
+            } else {
+                try {
+                    requestOn(resolved.channel)
+                } catch (e: IllegalStateException) {
+                    if (!canFallback || (e.message != "p2p_dc_error_start_timeout" &&
+                            e.message != "p2p_dc_not_open")) throw e
+                    markVideoFallback()
+                    requestOn(P2pRtcChannel.Api)
+                }
+            }
+            if (resolved.channel == P2pRtcChannel.Video) P2pSeekDiagnostics.log(
+                "transport id=${response.requestId} kind=$transportKind",
+            )
+            fun finish() {
+                try {
+                    response.cancel()
+                } finally {
+                    release()
+                }
+            }
+            return response.copy(
+                stream = flow {
+                    try {
+                        response.stream.collect { emit(it) }
+                    } finally {
+                        finish()
+                    }
+                },
+                cancel = ::finish,
+            )
+        } catch (e: Throwable) {
+            release()
+            throw e
+        }
+    }
+
+    /** 中继连接下，视频请求前短暂等待在途的直连升级探测完成，避免整段播放停留在中继。 */
+    private suspend fun awaitRelayUpgradeBeforeVideo() {
+        if (!shouldAutoUpgradeRelayToDirect()) return
+        val deadline = System.currentTimeMillis() + 2500L
+        while (System.currentTimeMillis() < deadline) {
+            if (transportKind != P2pTransportKind.Relay) return
+            val job = autoSwitchProbeJob
+            if (job == null || !job.isActive) return
+            delay(25)
+        }
+        logKey("video start while auto upgrade still probing, continue on relay")
     }
 
     fun openWebSocketTunnel(uri: android.net.Uri): P2pWsTunnel {
@@ -853,20 +1009,28 @@ class P2pManager(
     }
 
     private fun scheduleReconnect() {
-        if (!allowReconnect) return
+        if (!allowReconnect) {
+            logKey("scheduleReconnect skipped allowReconnect=false")
+            return
+        }
         val code = pairCode.trim()
-        if (code.isEmpty()) return
+        if (code.isEmpty()) {
+            logKey("scheduleReconnect skipped pairCode empty")
+            return
+        }
         if (reconnectJob != null) return
 
         val errText = lastConnectError?.toString()?.lowercase().orEmpty()
         if (errText.contains("pair_session_http_410")) {
             // 会话已被服务端终结：停止后台重试，等待用户手动重连
+            logKey("scheduleReconnect stopped: HTTP 410 session terminated")
             allowReconnect = false
             return
         }
 
         val attempt = reconnectAttempts
         val seconds = nextReconnectDelaySeconds(attempt, lastConnectError)
+        logKey("scheduleReconnect attempt=$attempt delay=${seconds}s err='${lastConnectError?.message ?: lastConnectError}'")
         nextConnectAllowedAtMs = System.currentTimeMillis() + seconds * 1000L
         reconnectAttempts = attempt + 1
         val expectedServerEpoch = serverEpoch.get()
@@ -891,9 +1055,13 @@ class P2pManager(
                         allowRelayFallback = true,
                     )
                 }
-                if (connectedId < 0) return@launch
+                if (connectedId < 0) {
+                    logKey("reconnect job skipped: intent/server changed")
+                    return@launch
+                }
                 reconnectAttempts = 0
                 nextConnectAllowedAtMs = 0L
+                logKey("reconnect success connId=$connectedId")
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -950,6 +1118,7 @@ class P2pManager(
 
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 if (!isCurrent()) return
+                logKey("ws onOpen seq=$seq http=${response.code} msg='${response.message}'")
                 if (ApiController.isDebuggable()) {
                     Log.d("P2pManager", "ws: onOpen http=${response.code} msg='${response.message}'")
                 }
@@ -968,6 +1137,7 @@ class P2pManager(
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 // 旧 WS 的迟到回调不得清理/重连已经建立的新连接
                 if (!isCurrent()) return
+                logKeyError("ws onFailure seq=$seq currentSeq=$wsSeq http=${response?.code}", t)
                 if (ApiController.isDebuggable()) {
                     Log.d("P2pManager", "ws: onFailure http=${response?.code} err='$t'")
                 }
@@ -976,6 +1146,7 @@ class P2pManager(
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                 if (!isCurrent()) return
+                logKey("ws onClosed seq=$seq currentSeq=$wsSeq code=$code reason='${reason.trim()}'")
                 if (ApiController.isDebuggable()) {
                     Log.d("P2pManager", "ws: onClosed code=$code reason='${reason.trim()}'")
                 }
@@ -1005,7 +1176,11 @@ class P2pManager(
      */
     private fun handleWsTerminated(seq: Int, error: Throwable) {
         synchronized(wsStateLock) {
-            if (seq != wsSeq) return
+            if (seq != wsSeq) {
+                logKey("ws terminated ignored (stale seq=$seq current=$wsSeq) err='${error.message}'")
+                return
+            }
+            logKeyError("ws terminated seq=$seq current=$wsSeq", error)
             lastConnectError = error
             wsReady?.completeExceptionally(error)
         }
@@ -1053,10 +1228,12 @@ class P2pManager(
         }
         if (type == "error") {
             val code = msg["code"]?.toString() ?: msg["errorCode"]?.toString() ?: "P2P_ERROR"
+            logKeyError("ws error message seq=$seq code=$code msg='${msg["message"] ?: msg["msg"]}'")
             handleWsTerminated(seq, IllegalStateException("p2p_ws_error_$code"))
             return
         }
         if (type == "session:ready") {
+            logKey("ws session:ready seq=$seq msgKeys=${msg.keys.take(20)}")
             var staleToClose: P2pRtcClient? = null
             // 代次校验与全部共享状态更新放在同一临界区，旧 WS 的迟到 session:ready 不会误改/误废弃新连接
             synchronized(wsStateLock) {
@@ -1093,6 +1270,7 @@ class P2pManager(
             return
         }
         if (type == "session:closed") {
+            logKey("ws session:closed seq=$seq")
             handleWsTerminated(seq, IllegalStateException("p2p_ws_closed"))
             return
         }
@@ -1106,6 +1284,8 @@ class P2pManager(
     }
 
     private fun cleanup(disableReconnect: Boolean) {
+        logKey("cleanup disableReconnect=$disableReconnect ready=$isReady connId=$activeConnectionId rtc=${rtc != null} wsSeq=$wsSeq")
+        videoApiFallback = null
         stopAutoSwitchMonitor()
         cancelAutoSwitchRetry(resetCount = true)
         isReady = false
@@ -1465,9 +1645,11 @@ class P2pManager(
         var oldRtcToClose: P2pRtcClient? = null
         var oldWsToClose: WebSocket? = null
         try {
+            logKey("auto upgrade start pair='${maskPair(code)}' baseConnId=$baseConnId pending=${baseRtc?.hasPendingRequests()}")
             // 独立 WS/RTC 探测直连：探测期间保留当前中继连接，避免在途请求失败
             probe = probeDirectConnection(code)
             if (probe == null) {
+                logKey("auto upgrade probe failed, keep relay connection")
                 if (stillValid()) scheduleAutoSwitchRetry()
                 return
             }
@@ -1478,7 +1660,13 @@ class P2pManager(
                         rtc === baseRtc &&
                         activeConnectionId == baseConnId &&
                         baseRtc?.hasPendingRequests() != true
-                if (!canCommit) return@withLock
+                if (!canCommit) {
+                    logKey(
+                        "auto upgrade commit skipped: stillValid=${stillValid()} rtcSame=${rtc === baseRtc} " +
+                            "connSame=${activeConnectionId == baseConnId} pending=${baseRtc?.hasPendingRequests()}",
+                    )
+                    return@withLock
+                }
                 // 请求引用计数锁内原子完成“排空检查 + 切换 rtc/ws”：有新请求登记则放弃本次切换
                 synchronized(trafficLock) {
                     if (inFlightRequests > 0) return@synchronized
@@ -1524,6 +1712,7 @@ class P2pManager(
                 }
                 // 接管后的生命周期更新在连接锁内完成，避免锁外窗口内发生断开而遗留后台任务
                 if (committed) {
+                    logKey("auto upgrade committed to Direct connId=$activeConnectionId")
                     heartbeatJob?.cancel()
                     heartbeatJob = null
                     startHeartbeat()
@@ -1532,6 +1721,8 @@ class P2pManager(
                     runCatching { oldWsToClose?.close(1000, "upgrade_direct") }
                     oldRtcToClose?.abortPrewarm()
                     scope.launch { runCatching { oldRtcToClose?.close() } }
+                } else {
+                    logKey("auto upgrade not committed (busy or probe unhealthy)")
                 }
             }
             if (!committed && stillValid()) {
@@ -1569,8 +1760,13 @@ class P2pManager(
      * 成功后由调用方在连接锁内校验并切换，失败则关闭探测资源。
      */
     private suspend fun probeDirectConnection(code: String): DirectProbeHandle? {
-        val created = runCatching { createSession(code) }.getOrNull() ?: return null
+        val created =
+            runCatching { createSession(code) }.getOrNull() ?: run {
+                logKeyError("probe createSession failed")
+                return null
+            }
         val sid = created.sessionId
+        logKey("probe session created sidLen=${sid.length} wsHost=${runCatching { android.net.Uri.parse(created.wsUrl).host }.getOrNull()}")
         val promotedSeq = AtomicInteger(0)
         val ready = CompletableDeferred<Unit>()
         val sessionIceRef = AtomicReference<List<Map<String, Any?>>?>(null)
@@ -1643,10 +1839,12 @@ class P2pManager(
         var rtc: P2pRtcClient? = null
         try {
             withTimeout(10_000) { ready.await() }
+            logKey("probe session:ready received")
             val rawIce = sessionIceRef.get() ?: created.iceServers
             val directIce =
                 runCatching { applyIcePreference(rawIce, P2pIcePreference.DirectOnly) }.getOrNull()
                     ?: throw IllegalStateException("p2p_direct_ice_unavailable")
+            logKey("probe directIceCount=${directIce.size} rawIceCount=${rawIce.size}")
             val factory =
                 runCatching { P2pWebRtc.getFactory(appContext) }.getOrNull()
                     ?: throw IllegalStateException("p2p_factory_unavailable")
@@ -1671,6 +1869,7 @@ class P2pManager(
             withTimeout(15_000) {
                 client.start(wantedChannels = MAIN_CHANNELS)
             }
+            logKey("probe rtc api channel ready, waiting all channels")
             // 接管前确认全部通道（含视频/上传/下载）已就绪，避免切换后首次使用超时
             withTimeout(8_000) {
                 for (ch in MAIN_CHANNELS) {
@@ -1683,6 +1882,7 @@ class P2pManager(
             if (terminated.get() || !client.isHealthy()) {
                 throw IllegalStateException("p2p_probe_unhealthy")
             }
+            logKey("probe ready allChannelsOpen=true")
             return DirectProbeHandle(
                 ws = socket,
                 rtc = client,
@@ -1693,11 +1893,13 @@ class P2pManager(
                 terminated = terminated,
             )
         } catch (e: CancellationException) {
+            logKeyError("probe cancelled", e)
             runCatching { socket.close(1000, "probe_cancelled") }
             runCatching { rtc?.close() }
             if (!currentCoroutineContext().isActive) throw e
             return null
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            logKeyError("probe failed", e)
             runCatching { socket.close(1000, "probe_failed") }
             runCatching { rtc?.close() }
             return null

@@ -4,10 +4,13 @@ import android.net.Uri
 import android.util.Log
 import com.nascabos.tv.core.api.ApiConfig
 import com.nascabos.tv.core.api.ApiController
+import com.nascabos.tv.core.api.p2p.P2pSeekDiagnostics
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
@@ -19,9 +22,16 @@ import java.io.InputStreamReader
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.io.IOException
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 object P2pLocalHttpProxy {
     private const val TAG = "P2pProxy"
+    /** Bounded video cache for repeated random reads. */
+    private const val ENABLE_RANGE_CACHE = true
+    private val socketSequence = AtomicLong(0)
 
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var serverSocket: ServerSocket? = null
@@ -37,6 +47,7 @@ object P2pLocalHttpProxy {
     fun setP2pActive(active: Boolean) {
         if (p2pActive == active) return
         p2pActive = active
+        if (!active) P2pVideoByteCache.clear()
         stopDelayJob?.cancel()
         stopDelayJob = null
         if (active) {
@@ -65,6 +76,7 @@ object P2pLocalHttpProxy {
     }
 
     fun stop() {
+        P2pVideoByteCache.clear()
         stopDelayJob?.cancel()
         stopDelayJob = null
         acceptJob?.cancel()
@@ -99,10 +111,22 @@ object P2pLocalHttpProxy {
     private suspend fun handleSocket(socket: Socket) {
         socket.soTimeout = 15_000
         socket.tcpNoDelay = true
+        runCatching { socket.sendBufferSize = 512 * 1024 }
         val output = BufferedOutputStream(socket.getOutputStream())
-        var respCancel: (() -> Unit)? = null
+        val socketId = socketSequence.incrementAndGet()
+        val acceptedAt = P2pSeekDiagnostics.now()
+        var diagnostic = false
+        var requestId = "-"
+        val bytesWritten = AtomicLong(0)
+        val writingToClient = AtomicBoolean(false)
+        val lastWriteAt = AtomicLong(acceptedAt)
+        var outcome = "early_return"
+        val respCancel = AtomicReference<(() -> Unit)?>(null)
         var headersSent = false
         var exitedByException = false
+        var disconnectMonitor: Job? = null
+        var stallMonitor: Job? = null
+        val finished = AtomicBoolean(false)
         Log.d(TAG, "handleSocket: start")
         try {
             val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.ISO_8859_1))
@@ -148,6 +172,31 @@ object P2pLocalHttpProxy {
                 if (k.isNotEmpty()) headers[k] = v
             }
 
+            val range = P2pSeekDiagnostics.range(headers.entries.firstOrNull { it.key.equals("Range", true) }?.value)
+            diagnostic = targetPath.startsWith("/api/videoPlayer/") || range != "-"
+            if (diagnostic) P2pSeekDiagnostics.log("socket_start socket=$socketId method=$method range=$range")
+
+            // Range seeks close the previous socket while its upstream request may still be waiting.
+            // Watch for that close so the upstream request can be cancelled immediately.
+            if (method == "GET" || method == "HEAD") {
+                val owner = currentCoroutineContext()[Job]
+                socket.soTimeout = 0
+                disconnectMonitor = scope.launch {
+                    try {
+                        while (reader.read() >= 0) { /* HTTP response uses Connection: close */ }
+                    } catch (_: IOException) {
+                        // Socket closed or reset.
+                    }
+                    if (!finished.get()) {
+                        if (diagnostic) P2pSeekDiagnostics.log(
+                            "socket_disconnect socket=$socketId id=$requestId ageMs=${P2pSeekDiagnostics.now() - acceptedAt}",
+                        )
+                        runCatching { socket.close() }
+                        owner?.cancel(CancellationException("p2p_proxy_client_disconnected"))
+                    }
+                }
+            }
+
             val targetUri = Uri.parse("${ApiConfig.p2pBaseUrl}$targetPath")
             val passthroughHeaders = LinkedHashMap<String, String>()
             headers.entries.firstOrNull { it.key.equals("Range", ignoreCase = true) }?.let { passthroughHeaders["Range"] = it.value }
@@ -161,87 +210,170 @@ object P2pLocalHttpProxy {
                 }
             }
 
-            Log.d(TAG, "request: method=$method pathLen=${targetPath.length} pathPreview=${targetPath.take(120)}... range=${passthroughHeaders["Range"].orEmpty()} hasAuth=${passthroughHeaders.containsKey("Authorization")}")
+            Log.d(TAG, "request: method=$method range=$range")
 
-            val resp =
-                ApiController.requestP2pStream(
+            suspend fun fetch(upstreamHeaders: Map<String, String>): com.nascabos.tv.core.api.p2p.P2pApiStreamResponse {
+                val response = ApiController.requestP2pStream(
                     uri = targetUri,
                     method = if (method == "HEAD") "GET" else method,
-                    headers = passthroughHeaders,
+                    headers = upstreamHeaders,
                     body = ByteArray(0),
                     timeoutMs = 5 * 60_000L,
                 )
-            respCancel = resp.cancel
-            Log.d(TAG, "requestP2pStream done: status=${resp.status}")
-            if (resp.status >= 400) {
-                Log.e(TAG, "P2P request failed: status=${resp.status} - check server logs for details")
+                respCancel.set(response.cancel)
+                requestId = response.requestId
+                if (diagnostic) P2pSeekDiagnostics.log(
+                    "socket_headers socket=$socketId id=$requestId ageMs=${P2pSeekDiagnostics.now() - acceptedAt} status=${response.status}",
+                )
+                return response
             }
 
-            val normalizedHeaders = normalizeResponseHeaders(resp.status, resp.headers).toMutableMap()
+            // Cache only ordinary, open-ended video GETs with no client If-Range.
+            val startOffset = if (ENABLE_RANGE_CACHE && method == "GET" && targetUri.path == "/api/videoPlayer/rawFile" &&
+                !passthroughHeaders.containsKey("If-Range")
+            ) P2pVideoByteCache.offset(passthroughHeaders["Range"]) else null
+            val cacheKey = if (startOffset != null) {
+                P2pVideoByteCache.Key(targetPath, passthroughHeaders["Authorization"])
+            } else null
+            val hit = if (cacheKey != null && startOffset != null) {
+                P2pVideoByteCache.lookup(cacheKey, startOffset)
+            } else null
+            var cacheEntry = hit
+            var cursor = startOffset ?: 0L
+            var response = if (hit == null) fetch(passthroughHeaders) else null
+            if (hit != null) {
+                P2pSeekDiagnostics.log("cache_hit socket=$socketId offset=$cursor total=${hit.total}")
+            } else if (cacheKey != null && startOffset != null && response != null) {
+                cacheEntry = P2pVideoByteCache.register(cacheKey, startOffset, response.status, response.headers)
+                if (cacheEntry == null) P2pSeekDiagnostics.log(
+                    "cache_bypass socket=$socketId status=${response.status} offset=$startOffset",
+                )
+            }
+            val status = response?.status ?: 206
+            val responseHeaders = response?.headers ?: hit!!.headersAt(cursor)
+            if (status >= 400) Log.e(TAG, "P2P request failed: status=$status")
+            val normalizedHeaders = normalizeResponseHeaders(status, responseHeaders).toMutableMap()
             val hasContentLength = normalizedHeaders.entries.any { it.key.equals("Content-Length", ignoreCase = true) }
             val useChunked = !hasContentLength && method != "HEAD"
+            normalizedHeaders.entries.removeAll { it.key.equals("Transfer-Encoding", ignoreCase = true) }
             if (useChunked) {
                 normalizedHeaders.entries.removeAll { it.key.equals("Content-Length", ignoreCase = true) }
-                normalizedHeaders.entries.removeAll { it.key.equals("Transfer-Encoding", ignoreCase = true) }
                 normalizedHeaders["Transfer-Encoding"] = "chunked"
             }
-            Log.d(TAG, "response: status=${resp.status} contentType=${normalizedHeaders["Content-Type"].orEmpty()} useChunked=$useChunked")
-
-            writeHttpHeaders(output, resp.status, reasonPhrase(resp.status), normalizedHeaders)
+            writeHttpHeaders(output, status, reasonPhrase(status), normalizedHeaders)
             headersSent = true
 
             if (method != "HEAD") {
-                var pendingFlushBytes = 0
                 var chunkCount = 0
-                var totalBytes = 0L
-                resp.stream.collect { chunk ->
-                    if (chunk.isEmpty()) return@collect
+                var minChunk = 0
+                var maxChunk = 0
+                var lastProgressAt = P2pSeekDiagnostics.now()
+                var lastProgressBytes = 0L
+                fun writeChunk(chunk: ByteArray) {
+                    if (chunk.isEmpty()) return
                     chunkCount++
-                    totalBytes += chunk.size
-                    if (chunkCount == 1) {
-                        Log.d(TAG, "firstChunk: size=${chunk.size}")
-                        if (resp.status >= 400) {
-                            val bodyPreview = chunk.toString(Charsets.UTF_8).take(500)
-                            Log.e(TAG, "error body preview (status=${resp.status}): $bodyPreview")
-                        }
-                    }
-                    if (chunkCount % 20 == 0 || chunkCount <= 3) {
-                        Log.d(TAG, "stream progress: chunks=$chunkCount totalBytes=$totalBytes")
-                    }
+                    if (minChunk == 0 || chunk.size < minChunk) minChunk = chunk.size
+                    if (chunk.size > maxChunk) maxChunk = chunk.size
+                    writingToClient.set(true)
                     try {
                         if (useChunked) {
-                            val header = Integer.toHexString(chunk.size) + "\r\n"
-                            output.write(header.toByteArray(Charsets.ISO_8859_1))
+                            output.write((Integer.toHexString(chunk.size) + "\r\n").toByteArray(Charsets.ISO_8859_1))
                             output.write(chunk)
                             output.write("\r\n".toByteArray(Charsets.ISO_8859_1))
                         } else {
                             output.write(chunk)
                         }
-                        pendingFlushBytes += chunk.size
-                        if (chunkCount <= 2 || pendingFlushBytes >= 256 * 1024) {
-                            output.flush()
-                            pendingFlushBytes = 0
-                        }
-                    } catch (e: Exception) {
-                        val msg = e.message.orEmpty()
-                        val isClientAbort =
-                            msg.contains("Broken pipe", ignoreCase = true) ||
-                                msg.contains("Connection reset", ignoreCase = true) ||
-                                msg.contains("socket closed", ignoreCase = true)
-                        if (isClientAbort) {
-                            Log.d(TAG, "client abort during write: $msg")
-                            runCatching { respCancel?.invoke() }
-                        }
-                        throw e
+                        // 与 Flutter 本地代理 bufferOutput=false 对齐：逐块 flush，避免小包/seek 响应被滞留 256KB
+                        output.flush()
+                        bytesWritten.addAndGet(chunk.size.toLong())
+                        lastWriteAt.set(P2pSeekDiagnostics.now())
+                    } finally {
+                        writingToClient.set(false)
+                    }
+                    val now = P2pSeekDiagnostics.now()
+                    if (diagnostic && chunkCount == 1) P2pSeekDiagnostics.log(
+                        "socket_first_write socket=$socketId id=$requestId ageMs=${now - acceptedAt} bytes=${chunk.size}",
+                    )
+                    if (diagnostic && now - lastProgressAt >= 1000L) {
+                        val rateKb = (bytesWritten.get() - lastProgressBytes).coerceAtLeast(0) * 1000 / (now - lastProgressAt) / 1024
+                        P2pSeekDiagnostics.log(
+                            "socket_progress socket=$socketId id=$requestId ageMs=${now - acceptedAt} " +
+                                "bytes=${bytesWritten.get()} rateKBps=$rateKb chunks=$chunkCount " +
+                                "chunk[min=$minChunk max=$maxChunk]",
+                        )
+                        lastProgressAt = now
+                        lastProgressBytes = bytesWritten.get()
                     }
                 }
-                if (useChunked) {
-                    output.write("0\r\n\r\n".toByteArray(Charsets.ISO_8859_1))
+                if (diagnostic) {
+                    // A blocked socket write is normal player backpressure, especially while paused.
+                    lastWriteAt.set(P2pSeekDiagnostics.now())
+                    stallMonitor = scope.launch {
+                        var reported = false
+                        while (isActive && !finished.get()) {
+                            delay(1000)
+                            val now = P2pSeekDiagnostics.now()
+                            if (writingToClient.get()) {
+                                lastWriteAt.set(now)
+                                reported = false
+                                continue
+                            }
+                            val idleMs = now - lastWriteAt.get()
+                            if (idleMs < 4000) reported = false
+                            if (idleMs >= 4000 && !reported) {
+                                reported = true
+                                P2pSeekDiagnostics.log("socket_stalled socket=$socketId id=$requestId idleMs=$idleMs bytes=${bytesWritten.get()}")
+                            }
+                            if (idleMs >= 8000) {
+                                P2pSeekDiagnostics.log("socket_stall_cancel socket=$socketId id=$requestId idleMs=$idleMs bytes=${bytesWritten.get()}")
+                                runCatching { respCancel.get()?.invoke() }
+                                break
+                            }
+                        }
+                    }
                 }
+
+                if (hit != null) {
+                    while (cursor < hit.total) {
+                        val chunk = P2pVideoByteCache.read(hit, cursor) ?: break
+                        writeChunk(chunk)
+                        cursor += chunk.size
+                    }
+                    P2pSeekDiagnostics.log("cache_prefix socket=$socketId bytes=${bytesWritten.get()} next=$cursor")
+                    if (cursor < hit.total) {
+                        val continuation = passthroughHeaders.toMutableMap()
+                        continuation["Range"] = "bytes=$cursor-"
+                        continuation["If-Range"] = hit.validator
+                        response = fetch(continuation)
+                        if (!P2pVideoByteCache.matches(hit, cursor, response.status, response.headers)) {
+                            P2pVideoByteCache.clear()
+                            throw IOException("p2p_cached_range_changed")
+                        }
+                    } else {
+                        response = null
+                    }
+                }
+                val upstream = response
+                if (upstream != null) {
+                    val entry = cacheEntry
+                    upstream.stream.collect { chunk ->
+                        if (chunk.isNotEmpty()) {
+                            if (entry != null) P2pVideoByteCache.write(entry, cursor, chunk)
+                            writeChunk(chunk)
+                            cursor += chunk.size
+                        }
+                    }
+                }
+                if (useChunked) output.write("0\r\n\r\n".toByteArray(Charsets.ISO_8859_1))
                 output.flush()
-                Log.d(TAG, "stream complete: all chunks written")
             }
+            outcome = "complete"
+        } catch (e: CancellationException) {
+            outcome = "cancelled"
+            exitedByException = true
+            throw e
         } catch (e: Exception) {
+            outcome = e.javaClass.simpleName
             exitedByException = true
             val msg = e.message.orEmpty()
             val isClientAbort =
@@ -257,8 +389,14 @@ object P2pLocalHttpProxy {
                 runCatching { writeHttp(output, 500, "Internal Server Error", emptyMap(), ByteArray(0)) }
             }
         } finally {
+            finished.set(true)
+            if (diagnostic) P2pSeekDiagnostics.log(
+                "socket_end socket=$socketId id=$requestId ageMs=${P2pSeekDiagnostics.now() - acceptedAt} bytes=${bytesWritten.get()} outcome=$outcome",
+            )
+            disconnectMonitor?.cancel()
+            stallMonitor?.cancel()
             Log.d(TAG, "finally: calling respCancel exitedByException=$exitedByException headersSent=$headersSent")
-            runCatching { respCancel?.invoke() }
+            runCatching { respCancel.get()?.invoke() }
             runCatching { socket.close() }
         }
     }

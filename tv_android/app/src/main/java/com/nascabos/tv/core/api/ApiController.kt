@@ -3,6 +3,7 @@ package com.nascabos.tv.core.api
 import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.net.Uri
+import android.util.Log
 import com.google.gson.Gson
 import com.nascabos.tv.core.api.http.ApiHttp
 import com.nascabos.tv.core.api.p2p.P2pIcePreference
@@ -187,6 +188,10 @@ object ApiController {
 
     fun setBaseUrl(baseUrl: String) {
         val normalized = baseUrl.trim()
+        Log.i(
+            "ApiController",
+            "P2P|setBaseUrl old='${state.baseUrl}' new='$normalized' isP2p=${normalized == ApiConfig.p2pBaseUrl}",
+        )
         // 切换到 HTTP 直连服务器或清空地址：统一作废旧 P2P 的连接、重连和升级任务
         if (normalized != ApiConfig.p2pBaseUrl) {
             p2pManager?.abandonForNonP2pTarget()
@@ -263,20 +268,35 @@ object ApiController {
         val p2p = requireP2p()
         val epochBefore = p2p.currentCancelEpoch()
         var ownedConnId = 0
+        Log.i("ApiController", "P2P|connectP2pByPairCode start pref=$icePreference applyBaseUrl=$applyBaseUrl epoch=$epochBefore")
         try {
             withContext(Dispatchers.IO) {
                 ownedConnId = p2p.connectByPairCode(pairCode, preference = icePreference)
             }
         } catch (e: CancellationException) {
             // 若建连实际上已完成但协程恰在返回前被取消：仅清理本次操作自己创建的那条连接
+            Log.e("ApiController", "P2P|connectP2pByPairCode cancelled ownedConnId=$ownedConnId", e)
             cleanupOwnedP2pConnection(p2p, ownedConnId)
+            throw e
+        } catch (e: Exception) {
+            Log.e(
+                "ApiController",
+                "P2P|connectP2pByPairCode failed mapped='${formatP2pConnectError(e)}' ownedConnId=$ownedConnId err='$e'",
+                e,
+            )
             throw e
         }
         // 建连期间被取消（如直连竞速胜出）：不切换 baseUrl，并清理本次操作的连接，避免遗留
         if (epochBefore != p2p.currentCancelEpoch()) {
+            Log.e(
+                "ApiController",
+                "P2P|connectP2pByPairCode epoch changed (cancelled), ownedConnId=$ownedConnId " +
+                    "epochBefore=$epochBefore epochNow=${p2p.currentCancelEpoch()}",
+            )
             cleanupOwnedP2pConnection(p2p, ownedConnId)
             throw IllegalStateException("p2p_connect_cancelled")
         }
+        Log.i("ApiController", "P2P|connectP2pByPairCode success ownedConnId=$ownedConnId connId=${p2p.currentConnectionId()}")
         if (applyBaseUrl) {
             setBaseUrl(ApiConfig.p2pBaseUrl)
         }
@@ -292,6 +312,7 @@ object ApiController {
 
     /** 作废在途 P2P 建连尝试（用于直连竞速胜出），不阻塞等待其在下一个检查点自行清理。 */
     fun cancelP2pConnect() {
+        Log.i("ApiController", "P2P|cancelP2pConnect epoch=${p2pManager?.currentCancelEpoch()}")
         p2pManager?.cancelPendingConnect()
     }
 

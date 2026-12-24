@@ -35,6 +35,7 @@ import androidx.media3.common.Tracks
 import androidx.media3.common.text.Cue
 import androidx.media3.common.text.CueGroup
 import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -49,6 +50,7 @@ import com.nascabos.tv.R
 import com.nascabos.tv.core.api.ApiController
 import com.nascabos.tv.core.ui.JwtSessionExpiredUi
 import com.nascabos.tv.core.api.ApiConfig
+import com.nascabos.tv.core.api.p2p.P2pSeekDiagnostics
 import com.nascabos.tv.core.api.p2p.P2pIcePreference
 import com.nascabos.tv.core.i18n.LocaleManager
 import com.nascabos.tv.data.storage.ServerStore
@@ -129,6 +131,8 @@ class TvVideoPlayerActivity : AppCompatActivity() {
     private var selectedDecoderPreference: String = DECODER_PREF_VLC
     /** 用户在本条视频上手动切换过解码器时，不再被自动策略覆盖。 */
     private var decoderManuallyOverridden: Boolean = false
+    private var p2pSystemDecoderFailed: Boolean = false
+    private var p2pAutoSystemSelected: Boolean = false
 
     private var currentSubtitleSearchMode: String = "feature"
     private var currentSubtitleSearchKeyword: String = ""
@@ -195,6 +199,8 @@ class TvVideoPlayerActivity : AppCompatActivity() {
     private var resumeDialogAutoDismissRunnable: Runnable? = null
     /** 最近一次 seek 目标，用于卡在 loading 时自动补一次恢复 seek/重建播放 */
     private var pendingSeekRecoverySeconds: Int? = null
+    private var seekRecoveryStartedAtMs: Long = 0L
+    private var seekDiagnosticSequence: Long = 0L
     private var seekRecoveryAttemptCount: Int = 0
     private var bufferingRecoveryRunnable: Runnable? = null
     private var systemSeekResumeRunnable: Runnable? = null
@@ -443,12 +449,18 @@ class TvVideoPlayerActivity : AppCompatActivity() {
         }
     }
 
-    private fun applyAutoDecoderForSource() {
+    private fun applyAutoDecoderForSource(path: String, internalPath: String) {
         if (decoderManuallyOverridden) return
         val hwSupported = DolbyVisionHardwareUtil.isHardwareSupported(this)
-        // 默认优先使用“视频播放设置”里选择的解码器；仅当系统解码器无法硬解 Dolby Vision 时退回 VLC（配合转码）。
+        // P2P 容器优先尝试系统播放器，手动切换和 Dolby Vision 保持原有策略。
+        val compatibleP2pContainer = ApiController.isP2pMode && !isDolbyVisionSource &&
+            playbackSourceExtension(path, internalPath) in setOf("mp4", "m4v", "mov", "mkv", "webm", "ts", "m2ts")
+        p2pAutoSystemSelected = compatibleP2pContainer && !p2pSystemDecoderFailed &&
+            selectedDecoderPreference != DECODER_PREF_SYSTEM
         val targetDecoder =
-            if (selectedDecoderPreference == DECODER_PREF_SYSTEM &&
+            if (p2pAutoSystemSelected) {
+                DECODER_PREF_SYSTEM
+            } else if (selectedDecoderPreference == DECODER_PREF_SYSTEM &&
                 isDolbyVisionSource &&
                 !hwSupported
             ) {
@@ -490,7 +502,7 @@ class TvVideoPlayerActivity : AppCompatActivity() {
     }
 
     private fun applyPlaybackStrategy(path: String, internalPath: String) {
-        applyAutoDecoderForSource()
+        applyAutoDecoderForSource(path, internalPath)
         enforceQualityConstraints(path, internalPath)
         ensurePlayerBackendMatchesDecoder()
     }
@@ -566,11 +578,26 @@ class TvVideoPlayerActivity : AppCompatActivity() {
                 .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
                 .setEnableAudioTrackPlaybackParams(false)
         val mediaSourceFactory = buildMediaSourceFactory()
+        // P2P 链路 RTT/抖动更高：降低起播所需缓冲加速首帧，同时增大最大缓冲减少卡顿
+        val loadControl =
+            if (ApiController.isP2pMode) {
+                DefaultLoadControl.Builder()
+                    .setBufferDurationsMs(
+                        15_000,
+                        60_000,
+                        1_500,
+                        3_000,
+                    )
+                    .build()
+            } else {
+                DefaultLoadControl.Builder().build()
+            }
         val mp =
             ExoPlayer.Builder(this)
                 .setRenderersFactory(renderersFactory)
                 .setMediaSourceFactory(mediaSourceFactory)
                 .setTrackSelector(selector)
+                .setLoadControl(loadControl)
                 .setSeekForwardIncrementMs(30_000L)
                 .setSeekBackIncrementMs(10_000L)
                 .build()
@@ -626,11 +653,13 @@ class TvVideoPlayerActivity : AppCompatActivity() {
     }
 
     private fun buildAndAttachVlcPlayer() {
+        // P2P 首包延迟/抖动更高，缩短 VLC 网络缓存以加快起播与 seek
+        val networkCachingMs = if (ApiController.isP2pMode) 400 else 1000
         val options =
             arrayListOf(
                 "--no-drop-late-frames",
                 "--no-skip-frames",
-                "--network-caching=1000",
+                "--network-caching=$networkCachingMs",
                 "--file-caching=1000",
                 "--codec=all",
                 "--avcodec-fast",
@@ -828,6 +857,7 @@ class TvVideoPlayerActivity : AppCompatActivity() {
         if (keepPositionSeconds == null) {
             currentQuality = VideoPlaybackSettingsStore.getDefaultQuality(this)
             decoderManuallyOverridden = false
+            p2pSystemDecoderFailed = false
         }
         val strategyPath = item.path
         val strategyInternalPath = item.internalPath
@@ -1535,6 +1565,7 @@ class TvVideoPlayerActivity : AppCompatActivity() {
 
     private fun armSeekRecovery(targetSeconds: Int) {
         pendingSeekRecoverySeconds = targetSeconds.coerceAtLeast(0)
+        seekRecoveryStartedAtMs = SystemClock.elapsedRealtime()
         seekRecoveryAttemptCount = 0
         bufferingRecoveryRunnable?.let { mainHandler.removeCallbacks(it) }
         bufferingRecoveryRunnable = null
@@ -1563,6 +1594,71 @@ class TvVideoPlayerActivity : AppCompatActivity() {
     private fun scheduleBufferingRecoveryCheck() {
         val target = pendingSeekRecoverySeconds ?: return
         bufferingRecoveryRunnable?.let { mainHandler.removeCallbacks(it) }
+        if (isP2pSystemSeekRecovery()) {
+            val mp = player ?: return
+            val runnable = object : Runnable {
+                override fun run() {
+                    if (bufferingRecoveryRunnable !== this || pendingSeekRecoverySeconds != target || player !== mp) return
+                    if (!mp.playWhenReady) {
+                        clearSeekRecovery()
+                        return
+                    }
+                    val elapsedSeconds = (SystemClock.elapsedRealtime() - seekRecoveryStartedAtMs) / 1000L
+                    val position = mp.currentPosition.coerceAtLeast(0) / 1000L
+                    val nearTarget = position >= target - 2L && position <= target + elapsedSeconds + 3L
+                    if (mp.playbackState == Player.STATE_READY && nearTarget) {
+                        clearSeekRecovery()
+                        return
+                    }
+                    if (seekRecoveryAttemptCount >= MAX_SEEK_RECOVERY_ATTEMPTS) {
+                        clearSeekRecovery()
+                        return
+                    }
+                    seekRecoveryAttemptCount++
+                    P2pSeekDiagnostics.log("seek_recover targetSec=$target positionSec=$position attempt=$seekRecoveryAttemptCount")
+                    mp.seekTo(target.toLong() * 1000L)
+                    mp.play()
+                    if (bufferingRecoveryRunnable === this) {
+                        mainHandler.postDelayed(this, SEEK_BUFFERING_RECOVERY_TIMEOUT_MS)
+                    }
+                }
+            }
+            bufferingRecoveryRunnable = runnable
+            mainHandler.postDelayed(runnable, SEEK_BUFFERING_RECOVERY_TIMEOUT_MS)
+            return
+        }
+        if (isUsingVlcBackend()) {
+            val mp = vlcPlayer ?: return
+            var lastTime = mp.time
+            val runnable = object : Runnable {
+                override fun run() {
+                    if (pendingSeekRecoverySeconds == null || vlcPlayer !== mp) return
+                    if (!vlcPlayWhenReady) {
+                        clearSeekRecovery()
+                        return
+                    }
+                    val now = mp.time
+                    if (mp.isPlaying && now >= 0 && lastTime >= 0 && now - lastTime >= 300L) {
+                        clearSeekRecovery()
+                        return
+                    }
+                    if (seekRecoveryAttemptCount >= MAX_SEEK_RECOVERY_ATTEMPTS) {
+                        clearSeekRecovery()
+                        return
+                    }
+                    seekRecoveryAttemptCount++
+                    runCatching {
+                        mp.time = target.toLong() * 1000L
+                        mp.play()
+                    }
+                    lastTime = mp.time
+                    mainHandler.postDelayed(this, SEEK_BUFFERING_RECOVERY_TIMEOUT_MS)
+                }
+            }
+            bufferingRecoveryRunnable = runnable
+            mainHandler.postDelayed(runnable, SEEK_BUFFERING_RECOVERY_TIMEOUT_MS)
+            return
+        }
         val runnable =
             object : Runnable {
                 override fun run() {
@@ -1605,6 +1701,9 @@ class TvVideoPlayerActivity : AppCompatActivity() {
         bufferingRecoveryRunnable = runnable
         mainHandler.postDelayed(runnable, SEEK_BUFFERING_RECOVERY_TIMEOUT_MS)
     }
+
+    private fun isP2pSystemSeekRecovery(): Boolean =
+        ApiController.isP2pMode && !isUsingVlcBackend() && isDirectOriginalFilePlayback()
 
     private fun scheduleSystemSeekResumeCheck(targetSeconds: Int) {
         systemSeekResumeRunnable?.let { mainHandler.removeCallbacks(it) }
@@ -1690,6 +1789,9 @@ class TvVideoPlayerActivity : AppCompatActivity() {
     }
 
     private fun seekToSeconds(seconds: Int) {
+        if (ApiController.isP2pMode) P2pSeekDiagnostics.log(
+            "seek_request targetSec=$seconds positionSec=${currentPositionSeconds()} backend=${if (isUsingVlcBackend()) "vlc" else "exo"}",
+        )
         // 用户主动快进即表达播放意图（即使之前处于暂停），转码重启与原画重建后都会自动开播
         if (isUsingVlcBackend()) {
             vlcPlayWhenReady = true
@@ -1704,7 +1806,11 @@ class TvVideoPlayerActivity : AppCompatActivity() {
         }
         if (!canStartOriginalSeek()) {
             // 距离上次 seek/重建太近，或上一次还在加载：先记住目标，冷却/加载结束后再执行
+            clearSeekRecovery()
             pendingDeferredSeekSeconds = seconds
+            if (ApiController.isP2pMode) P2pSeekDiagnostics.log(
+                "seek_deferred targetSec=$seconds loading=${loading.visibility == View.VISIBLE}",
+            )
             mainHandler.removeCallbacks(deferredSeekRunnable)
             mainHandler.postDelayed(deferredSeekRunnable, ORIGINAL_SEEK_DEFERRED_POLL_MS)
             android.util.Log.d(
@@ -1719,6 +1825,21 @@ class TvVideoPlayerActivity : AppCompatActivity() {
         // 本次直接执行，之前被推迟的旧目标作废，避免其稍后把进度拉回
         clearDeferredSeek()
         lastOriginalSeekUptimeMs = SystemClock.uptimeMillis()
+        if (ApiController.isP2pMode) {
+            val seq = ++seekDiagnosticSequence
+            val started = P2pSeekDiagnostics.now()
+            P2pSeekDiagnostics.log("seek_execute seq=$seq targetSec=$seconds restart=${shouldRestartOriginalSeek()}")
+            for (delayMs in longArrayOf(1000L, 3000L, 7000L)) {
+                mainHandler.postDelayed({
+                    if (seq == seekDiagnosticSequence && !isFinishing && !isClosingPlayer) {
+                        P2pSeekDiagnostics.log(
+                            "seek_sample seq=$seq ageMs=${P2pSeekDiagnostics.now() - started} targetSec=$seconds " +
+                                "positionSec=${currentPositionSeconds()} playing=${isPlaybackPlaying()} loading=${loading.visibility == View.VISIBLE}",
+                        )
+                    }
+                }, delayMs)
+            }
+        }
         if (shouldUseSeekRecovery()) {
             armSeekRecovery(seconds)
         } else {
@@ -1758,7 +1879,10 @@ class TvVideoPlayerActivity : AppCompatActivity() {
     /** 原画模式是否可以发起新的 seek：需过冷却期，且加载中最多只等待 ORIGINAL_SEEK_MAX_WAIT_MS */
     private fun canStartOriginalSeek(): Boolean {
         val sinceLastMs = SystemClock.uptimeMillis() - lastOriginalSeekUptimeMs
-        if (sinceLastMs < ORIGINAL_SEEK_MIN_INTERVAL_MS) return false
+        val minInterval = if (ApiController.isP2pMode) P2P_SEEK_MIN_INTERVAL_MS else ORIGINAL_SEEK_MIN_INTERVAL_MS
+        if (sinceLastMs < minInterval) return false
+        // P2P Range 请求可取消并重新发起，缓冲期间也允许新的跳转。
+        if (ApiController.isP2pMode && !shouldRestartOriginalSeek()) return true
         // loading 只是近似信号，系统解码再直接看播放器是否仍在缓冲
         val systemBuffering = !isUsingVlcBackend() && player?.playbackState == Player.STATE_BUFFERING
         if ((loading.visibility == View.VISIBLE || systemBuffering) && sinceLastMs < ORIGINAL_SEEK_MAX_WAIT_MS) {
@@ -1842,6 +1966,10 @@ class TvVideoPlayerActivity : AppCompatActivity() {
 
     private fun shouldRestartOriginalSeek(): Boolean {
         if (currentQuality != QUALITY_ORIGINAL) return false
+        // P2P 原画 rawFile 支持 HTTP Range，播放器可直接发起新的请求。
+        if (ApiController.isP2pMode &&
+            Uri.parse(currentPlaybackUrl.orEmpty()).path == "/api/videoPlayer/rawFile"
+        ) return false
         val item = playlist.getOrNull(currentIndex) ?: return false
         return item.internalPath.trim().isNotEmpty()
     }
@@ -2856,6 +2984,8 @@ class TvVideoPlayerActivity : AppCompatActivity() {
         val connected =
             runCatching {
                 ApiController.connectP2pByPairCode(code, icePreference = pref)
+            }.onFailure {
+                android.util.Log.e("TvVideoPlayer", "P2P|restore connect failed err='$it'", it)
             }.isSuccess
         // 仅建连成功且地址仍为空时才兜底设置 P2P 地址；失败时保留空地址与失败状态
         if (connected && ApiController.baseUrl.trim().isEmpty()) {
@@ -3027,7 +3157,11 @@ class TvVideoPlayerActivity : AppCompatActivity() {
     private fun onPlayerStateChanged(playbackState: Int) {
         when (playbackState) {
             Player.STATE_READY -> {
-                clearSeekRecovery()
+                if (isP2pSystemSeekRecovery() && pendingSeekRecoverySeconds != null) {
+                    scheduleBufferingRecoveryCheck()
+                } else {
+                    clearSeekRecovery()
+                }
                 playRetryCount = 0
                 applyPlaybackSpeed()
                 loading.post { loading.visibility = View.GONE }
@@ -3067,6 +3201,22 @@ class TvVideoPlayerActivity : AppCompatActivity() {
             error,
         )
         lifecycleScope.launch {
+            val decoderUnsupported = error.errorCode in setOf(
+                PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
+                PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED,
+                PlaybackException.ERROR_CODE_DECODING_FAILED,
+                PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
+                PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES,
+                PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
+            )
+            if (p2pAutoSystemSelected && !decoderManuallyOverridden && decoderUnsupported &&
+                currentQuality == QUALITY_ORIGINAL
+            ) {
+                p2pSystemDecoderFailed = true
+                if (!isRetryStillValid(prepareGen, playGen)) return@launch
+                playCurrent(startSeconds = resumePos)
+                return@launch
+            }
             if (currentQuality == QUALITY_ORIGINAL) {
                 if (!noAudioMode && !triedNoAudioFallback) {
                     triedNoAudioFallback = true
@@ -3618,6 +3768,7 @@ class TvVideoPlayerActivity : AppCompatActivity() {
         private const val SYSTEM_RESTART_GAP_MS = 500L
         /** 原画模式两次 seek（含重建播放）之间的最小间隔 */
         private const val ORIGINAL_SEEK_MIN_INTERVAL_MS = 2000L
+        private const val P2P_SEEK_MIN_INTERVAL_MS = 500L
         /** 原画 seek 因加载中被推迟时，最多等待多久 */
         private const val ORIGINAL_SEEK_MAX_WAIT_MS = 15000L
         private const val ORIGINAL_SEEK_DEFERRED_POLL_MS = 300L

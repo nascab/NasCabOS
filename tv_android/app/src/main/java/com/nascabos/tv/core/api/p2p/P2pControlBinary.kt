@@ -33,7 +33,11 @@ object P2pControlBinary {
 
     fun isControl(data: ByteArray): Boolean {
         if (data.size < 5) return false
-        return data[0] == MAGIC[0] && data[1] == MAGIC[1] && data[2] == MAGIC[2] && data[3] == MAGIC[3]
+        return isControlPrefix(data[0], data[1], data[2], data[3])
+    }
+
+    fun isControlPrefix(b0: Byte, b1: Byte, b2: Byte, b3: Byte): Boolean {
+        return b0 == MAGIC[0] && b1 == MAGIC[1] && b2 == MAGIC[2] && b3 == MAGIC[3]
     }
 
     // Varint (unsigned LEB128)

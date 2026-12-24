@@ -545,6 +545,18 @@ private suspend fun resolveChannelForLogin(
 ): ResolveOutcome {
     val directUrls = pickDirectBaseUrls(server)
     val pairCode = server.pairCode.trim()
+    // 与 Flutter 对齐：DevConnectMode 不屏蔽配对码服务器的 P2P 通道。
+    // Direct 模式下若服务器有配对码（如通过配对码添加、跨网访问），仍按 Auto 并行直连探测 + P2P 建连。
+    val effectiveMode =
+        if (mode == ApiController.DevConnectMode.Direct && pairCode.isNotEmpty()) {
+            Log.i(
+                "ServerConnect",
+                "P2P|resolve mode=Direct but pairCode available -> treat as Auto (direct + P2P race)",
+            )
+            ApiController.DevConnectMode.Auto
+        } else {
+            mode
+        }
 
     fun directResolved(url: String): ResolvedChannel {
         val fixed = url.trim().trimEnd('/')
@@ -561,32 +573,25 @@ private suspend fun resolveChannelForLogin(
 
     suspend fun checkP2pStatus(code: String, pref: P2pIcePreference) =
         try {
-            if (ApiController.isDebuggable()) {
-                Log.d(
-                    "ServerConnect",
-                    "resolveChannelForLogin: p2p connect start pref=$pref",
-                )
-            }
+            Log.i("ServerConnect", "P2P|login p2p connect start pref=$pref")
             ApiController.connectP2pByPairCode(code, icePreference = pref)
+            Log.i("ServerConnect", "P2P|login p2p connected, probing status")
             val status =
                 AuthApiService.checkServerStatus(
                     ApiConfig.p2pBaseUrl,
                     timeoutSeconds = 5,
                 )
-            if (ApiController.isDebuggable()) {
-                Log.d(
-                    "ServerConnect",
-                    "resolveChannelForLogin: p2p probe pref=$pref success=${status.success} isNas=${status.isNasCabServer} msg='${status.message?.trim().orEmpty()}'",
-                )
-            }
+            Log.i(
+                "ServerConnect",
+                "P2P|login p2p probe pref=$pref success=${status.success} isNas=${status.isNasCabServer} msg='${status.message?.trim().orEmpty()}'",
+            )
             status
         } catch (e: Exception) {
-            if (ApiController.isDebuggable()) {
-                Log.d(
-                    "ServerConnect",
-                    "resolveChannelForLogin: p2p connect/probe failed pref=$pref err='${ApiController.formatP2pConnectError(e)}' raw='${e}'",
-                )
-            }
+            Log.e(
+                "ServerConnect",
+                "P2P|login p2p connect/probe failed pref=$pref err='${ApiController.formatP2pConnectError(e)}' raw='$e'",
+                e,
+            )
             null
         }
 
@@ -597,9 +602,13 @@ private suspend fun resolveChannelForLogin(
         return ResolveFailure.NetworkFailed
     }
 
-    return when (mode) {
+    return when (effectiveMode) {
         ApiController.DevConnectMode.Direct -> {
             if (directUrls.isEmpty()) return ResolveOutcome(null, ResolveFailure.NoDirectUrl)
+            Log.i(
+                "ServerConnect",
+                "P2P|resolve mode=Direct, pairCodeAvailable=${pairCode.isNotEmpty()} -> P2P not attempted",
+            )
             val statuses = ArrayList<com.nascabos.tv.core.api.response.ServerStatusResponse>(directUrls.size)
             for (url in directUrls) {
                 val status = checkDirectStatus(url)
@@ -711,10 +720,15 @@ private suspend fun resolveChannelForLogin(
                     if (directUrls.isNotEmpty()) {
                         launch(Dispatchers.IO) {
                             try {
+                                Log.i("ServerConnect", "P2P|race direct start urls=${directUrls.size}")
                                 var found: Pair<String, ServerStatusResponse>? = null
                                 for (url in directUrls) {
                                     // 800ms 级超时：LAN 可达时快速胜出，不可达时不拖慢并行 P2P 建连
                                     val status = AuthApiService.checkServerStatus(url, timeoutSeconds = 1)
+                                    Log.i(
+                                        "ServerConnect",
+                                        "P2P|race direct probe url='$url' success=${status.success} isNas=${status.isNasCabServer} msg='${status.message?.trim().orEmpty()}'",
+                                    )
                                     if (status.success && !status.isNasCabServer) {
                                         synchronized(stateLock) { anyNonNas = true }
                                     }
@@ -735,7 +749,8 @@ private suspend fun resolveChannelForLogin(
                                     directDone = true
                                     settleLocked()
                                 }
-                            } catch (_: Exception) {
+                            } catch (e: Exception) {
+                                Log.e("ServerConnect", "P2P|race direct failed", e)
                                 synchronized(stateLock) {
                                     directHit = null
                                     directDone = true
@@ -749,6 +764,7 @@ private suspend fun resolveChannelForLogin(
                 var p2pConnId = 0
                 val p2pJob = launch(Dispatchers.IO) {
                     try {
+                        Log.i("ServerConnect", "P2P|race p2p branch start")
                         // baseUrl 由竞速胜出结果统一设置，P2P 分支不直接切全局 baseUrl；
                         // 返回本次操作新建连接的所有权标识，复用已有连接时为 0
                         p2pConnId = ApiController.connectP2pByPairCode(
@@ -756,7 +772,12 @@ private suspend fun resolveChannelForLogin(
                             icePreference = P2pIcePreference.Auto,
                             applyBaseUrl = false,
                         )
+                        Log.i("ServerConnect", "P2P|race p2p connected connId=$p2pConnId, probing status")
                         val st = AuthApiService.checkServerStatus(ApiConfig.p2pBaseUrl, timeoutSeconds = 3)
+                        Log.i(
+                            "ServerConnect",
+                            "P2P|race p2p probe success=${st.success} isNas=${st.isNasCabServer} msg='${st.message?.trim().orEmpty()}'",
+                        )
                         synchronized(stateLock) {
                             if (st.success && !st.isNasCabServer) anyNonNas = true
                             p2pStatus = if (st.success && st.isNasCabServer) st else null
@@ -764,14 +785,23 @@ private suspend fun resolveChannelForLogin(
                             settleLocked()
                         }
                     } catch (e: CancellationException) {
-                        if (!currentCoroutineContext().isActive) throw e
+                        if (!currentCoroutineContext().isActive) {
+                            Log.i("ServerConnect", "P2P|race p2p branch cancelled connId=$p2pConnId")
+                            throw e
+                        }
+                        Log.e("ServerConnect", "P2P|race p2p branch internal timeout/cancel connId=$p2pConnId", e)
                         // 内部超时等非主动取消：作为竞速失败收尾，避免 decided 永久等待
                         synchronized(stateLock) {
                             p2pStatus = null
                             p2pDone = true
                             settleLocked()
                         }
-                    } catch (_: Exception) {
+                    } catch (e: Exception) {
+                        Log.e(
+                            "ServerConnect",
+                            "P2P|race p2p branch failed connId=$p2pConnId mapped='${ApiController.formatP2pConnectError(e)}'",
+                            e,
+                        )
                         synchronized(stateLock) {
                             p2pStatus = null
                             p2pDone = true
@@ -790,6 +820,10 @@ private suspend fun resolveChannelForLogin(
                     synchronized(stateLock) { settleLocked() }
                 }
                 val outcome = decided.await()
+                Log.i(
+                    "ServerConnect",
+                    "P2P|race outcome resolved='${outcome.resolved?.baseUrl}' failure=${outcome.failure}",
+                )
                 if (outcome.resolved?.baseUrl == ApiConfig.p2pBaseUrl) {
                     directJob?.cancel()
                 } else {

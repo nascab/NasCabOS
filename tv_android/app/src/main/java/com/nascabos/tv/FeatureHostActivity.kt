@@ -159,6 +159,8 @@ class FeatureHostActivity : AppCompatActivity(), AppHostActivity {
         val connected =
             runCatching {
                 ApiController.connectP2pByPairCode(code, icePreference = pref)
+            }.onFailure {
+                android.util.Log.e("FeatureHost", "P2P|startup restore connect failed err='$it'", it)
             }.isSuccess
         // 仅建连成功且地址仍为空时才兜底设置 P2P 地址；失败时保留空地址与失败状态
         if (connected && ApiController.baseUrl.trim().isEmpty()) {
